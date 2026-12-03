@@ -57,7 +57,9 @@ export interface Scene3dStyleLayers {
 /**
  * `split` of a `style_layers` group: the features `filter` picks move out of each layer into a copy of it, with the id
  * `<layer id>:<part>` (e.g. `poi_generic_label_rank_4:landmarks_3d`), right above the layer. The copy is the layer as
- * the style has it, without its `metadata`, with `layout` / `paint` on top; the layer itself keeps the other features.
+ * the style has it, `metadata` included, with `layout` / `paint` on top; the layer itself keeps the other features.
+ * The copy keeps the metadata so that what reads a layer's tag (the legend, an app naming a tapped label's kind) finds
+ * it under the copy's id too; the legend groups by the tag's entry, not by layer, so it lists nothing twice.
  * A value that only the moved features need, such as a fade of the labels inside a landmark, then needs no
  * `["get", …]`: with `["global-state", …]` beside a `["get", …]` MapLibre parses the whole source again on every change
  * of the state. The group's own `layout` / `paint` still go to the layer itself. Expression filters only. A layer is
@@ -715,8 +717,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const copy = `${id}:${part}`;
     // A copy the style brings itself (e.g. a style taken from getStyle() of a map with this control) stays as it is.
     if (!spec || map.getLayer(copy)) return;
-    const own = { ...spec } as LayerSpecification & { filter?: FilterSpecification; layout?: object; paint?: object; metadata?: unknown };
-    delete own.metadata; // the legend and other tools that read it would list the layer twice
+    const own = spec as LayerSpecification & { filter?: FilterSpecification; layout?: object; paint?: object };
     const order = map.getLayersOrder();
     map.addLayer(
       {

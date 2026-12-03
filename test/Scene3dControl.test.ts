@@ -608,10 +608,11 @@ describe("Scene3dControl", () => {
     const ids = map.ids();
     expect(ids.slice(ids.indexOf("road_label"))).toEqual(["road_label", "road_label:landmarks_3d", "place_label", "place_label:landmarks_3d", "scene3d-rocks"]);
     expect(ids).not.toContain("no_such_layer:landmarks_3d");
-    // the copy: the layer as the style has it, only the picked features, the split's values on top, no metadata
+    // the copy: the layer as the style has it (its legend tag included), only the picked features, the split's values on top
     expect(map.getLayer("place_label:landmarks_3d")).toEqual({
       id: "place_label:landmarks_3d",
       type: "symbol",
+      metadata: { "maptoolkit:legend": { rank: 1 } },
       filter: ["all", own, LANDMARK],
       layout: {},
       paint: { "text-color": "#123", "text-opacity": FADE },
