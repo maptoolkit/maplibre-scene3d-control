@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Map as MaplibreMap } from "maplibre-gl";
+import type { FilterSpecification, Map as MaplibreMap } from "maplibre-gl";
 import { Scene3dControl, SCENE3D_METADATA_KEY, type Scene3dLibrary, type Scene3dManifest } from "../src/Scene3dControl";
 
 const SCENE: Scene3dManifest = {
@@ -50,7 +50,8 @@ function createMap({ metadata = { [SCENE3D_METADATA_KEY]: SCENE } as Record<stri
     on: (t: string, f: (e?: unknown) => void) => void (listeners.get(t) ?? listeners.set(t, new Set()).get(t)!).add(f),
     off: (t: string, f: (e?: unknown) => void) => void listeners.get(t)?.delete(f),
     fire: (t: string) => listeners.get(t)?.forEach((f) => f()),
-    getStyle: () => ({ version: 8, sources: {}, layers: layers.map(({ id, type }) => ({ id, type })), metadata }),
+    // MapLibre serializes no custom layers; the stand-in gives them as id and type only.
+    getStyle: () => ({ version: 8, sources: {}, layers: layers.map((l) => (l.type === "custom" ? { id: l.id, type: l.type } : structuredClone(l))), metadata }),
     getLayer: (id: string) => layers.find((l) => l.id === id),
     getLayersOrder: () => layers.map((l) => l.id),
     addLayer: (layer: Layer, before?: string) => {
@@ -71,6 +72,11 @@ function createMap({ metadata = { [SCENE3D_METADATA_KEY]: SCENE } as Record<stri
     setLayoutProperty: (id: string, k: string, v: unknown) => {
       const l = layers.find((x) => x.id === id);
       if (l) l.layout = { ...l.layout, [k]: v };
+    },
+    getFilter: (id: string) => layers.find((l) => l.id === id)?.filter,
+    setFilter: (id: string, filter: unknown) => {
+      const l = layers.find((x) => x.id === id);
+      if (l) l.filter = filter ?? undefined;
     },
     getPitch: () => pitch,
     setPitch: (p: number) => {
@@ -578,6 +584,93 @@ describe("Scene3dControl", () => {
     expect(map.getLayoutProperty("building_extruded", "visibility")).toBe("none");
     control.onRemove();
     expect(map.getPaintProperty("place_label", "text-opacity")).toBe(0.9);
+  });
+
+  const LANDMARK = ["==", ["get", "landmark"], 1] as FilterSpecification;
+  const FADE = ["interpolate", ["linear"], ["zoom"], 15, 1, 15.5, ["max", 0, ["-", 1, ["/", ["global-state", "pitch"], 45]]]];
+  const splitScene = (groups: NonNullable<NonNullable<Scene3dManifest["landmarks_3d"]>["style_layers"]>): Scene3dManifest => ({
+    ...SCENE,
+    landmarks_3d: { style_layers: groups },
+  });
+
+  it("splits the features a filter picks into a copy right above each layer (split), and puts the layers back", async () => {
+    const scene = splitScene([{ layers: ["road_label", "place_label", "no_such_layer"], split: { filter: LANDMARK, paint: { "text-opacity": FADE } } }]);
+    const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: scene } });
+    const own = ["==", ["get", "class"], "city"];
+    map.setFilter("place_label", own);
+    map.setPaintProperty("place_label", "text-color", "#123");
+    (map.getLayer("place_label") as Layer).metadata = { "maptoolkit:legend": { rank: 1 } };
+    const control = new Scene3dControl({ library: fakeLibrary().load });
+    control.onAdd(map);
+    await flush();
+    expect(map.ids()).not.toContain("place_label:landmarks_3d"); // TileJSON not there yet
+    map.loadSource("scene3d-buildings");
+    const ids = map.ids();
+    expect(ids.slice(ids.indexOf("road_label"))).toEqual(["road_label", "road_label:landmarks_3d", "place_label", "place_label:landmarks_3d", "scene3d-rocks"]);
+    expect(ids).not.toContain("no_such_layer:landmarks_3d");
+    // the copy: the layer as the style has it, only the picked features, the split's values on top, no metadata
+    expect(map.getLayer("place_label:landmarks_3d")).toEqual({
+      id: "place_label:landmarks_3d",
+      type: "symbol",
+      filter: ["all", own, LANDMARK],
+      layout: {},
+      paint: { "text-color": "#123", "text-opacity": FADE },
+    });
+    expect(map.getLayer("road_label:landmarks_3d")?.filter).toEqual(LANDMARK);
+    // the layer itself keeps the other features, and its own values
+    expect(map.getFilter("place_label")).toEqual(["all", own, ["!", LANDMARK]]);
+    expect(map.getFilter("road_label")).toEqual(["!", LANDMARK]);
+    expect(map.getPaintProperty("place_label", "text-opacity")).toBeUndefined();
+    control.onRemove();
+    expect(map.ids().filter((id) => id.includes(":"))).toEqual([]);
+    expect(map.getFilter("place_label")).toEqual(own);
+    expect(map.getFilter("road_label")).toBeUndefined();
+  });
+
+  it("splits again after a diffed setStyle, from the new style's layer", async () => {
+    const scene = splitScene([{ layers: ["place_label"], split: { filter: LANDMARK, paint: { "text-opacity": FADE } } }]);
+    const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: scene } });
+    const control = new Scene3dControl({ library: fakeLibrary().load });
+    control.onAdd(map);
+    await flush();
+    map.loadSource("scene3d-buildings");
+    // an editor applying an edit: the same scene, the label layer now with a colour and a filter of its own
+    const own = ["has", "name"];
+    const next = baseLayers().map((l) => (l.id === "place_label" ? { ...l, filter: own, paint: { "text-color": "#456" } } : l));
+    map.diffStyle(next, { [SCENE3D_METADATA_KEY]: structuredClone(scene) });
+    await flush();
+    expect(map.ids().filter((id) => id.startsWith("place_label"))).toEqual(["place_label", "place_label:landmarks_3d"]);
+    expect(map.getLayer("place_label:landmarks_3d")?.paint).toEqual({ "text-color": "#456", "text-opacity": FADE });
+    expect(map.getFilter("place_label:landmarks_3d")).toEqual(["all", own, LANDMARK]);
+    expect(map.getFilter("place_label")).toEqual(["all", own, ["!", LANDMARK]]);
+    control.onRemove();
+    expect(map.ids()).not.toContain("place_label:landmarks_3d");
+    expect(map.getFilter("place_label")).toEqual(own);
+  });
+
+  it("splits a layer once, keeps a copy the style brings itself, and gives the group's own values to the layer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const scene = splitScene([
+      { layers: ["place_label"], paint: { "text-color": "#f00" }, split: { filter: LANDMARK, paint: { "text-opacity": 0 } } },
+      { layers: ["place_label", "road_label"], split: { filter: ["has", "x"] } },
+    ]);
+    const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: scene } });
+    // a copy already in the style, e.g. from getStyle() of another map with this control
+    map.addLayer({ id: "road_label:landmarks_3d", type: "symbol", filter: ["has", "y"] }, "place_label");
+    const control = new Scene3dControl({ library: fakeLibrary().load });
+    control.onAdd(map);
+    await flush();
+    map.loadSource("scene3d-buildings");
+    expect(map.getPaintProperty("place_label", "text-color")).toBe("#f00");
+    expect(map.getLayer("place_label:landmarks_3d")?.paint).toEqual({ "text-opacity": 0 });
+    expect(map.getFilter("place_label")).toEqual(["!", LANDMARK]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"place_label" is split more than once'));
+    expect(map.getFilter("road_label:landmarks_3d")).toEqual(["has", "y"]);
+    expect(map.getFilter("road_label")).toBeUndefined();
+    control.onRemove();
+    expect(map.ids()).toContain("road_label:landmarks_3d"); // not the control's
+    expect(map.getPaintProperty("place_label", "text-color")).toBeUndefined();
+    warn.mockRestore();
   });
 
   it("adjusts nothing while the buildings source does not load, or when the scene names no style layers", async () => {

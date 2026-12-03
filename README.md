@@ -10,7 +10,7 @@ Maptoolkit styles name their scene in `metadata["maptoolkit:scene3d"]`. The cont
 - adds the buildings source with your API key (only for a scene with buildings or landmarks),
 - puts the layers under the style's labels,
 - keeps the tilt in the global state `pitch`, which the scene's opacity fades read,
-- adjusts the style layers the scene names in `style_layers` (e.g. hides the style's own 3D buildings, fades the labels inside a landmark) once the buildings source has loaded, and puts the style's own values back when the scene goes,
+- adjusts the style layers the scene names in `style_layers` (e.g. hides the style's own 3D buildings, moves the labels inside a landmark into copies that fade) once the buildings source has loaded, and puts the style's own values back when the scene goes,
 - rebuilds the layers after a style change; a diffed `setStyle` that keeps the scene only puts back what the diff dropped and keeps the 3D layers,
 - leaves the 3D layers in place when the terrain is switched on, off or changed: they move onto the new heights themselves, without loading again,
 - loads the 3D library (with three.js) only once the map reaches zoom 12.
@@ -133,14 +133,21 @@ building_3d: {
 },
 landmarks_3d: {
   …,
-  style_layers: [
-    { layers: ["poi_generic_label_rank_4", "place_point_label_rank_5"], paint: { "text-opacity": fade } },
-    { layers: ["poi_generic_label_rank_4"], paint: { "icon-opacity": fade } },
-  ],
+  style_layers: [{
+    layers: ["poi_generic_label_rank_4", "place_point_label_rank_5"],
+    split: {
+      filter: ["==", ["get", "landmark"], 1],
+      paint: { "text-opacity": fade, "icon-opacity": fade, "text-opacity-transition": { duration: 0 }, "icon-opacity-transition": { duration: 0 } },
+    },
+  }],
 },
 ```
 
-The control sets them once the buildings source has loaded (without a working API key it answers 403, and the style stays as it is), sets them again after a diffed `setStyle` (which puts the style's values back), and restores the style's own values when the scene goes or the control is removed. Layers the style lacks are skipped. Keep such values out of the style layers themselves: an expression only newer renderers know, like `["global-state", "pitch"]`, makes MapLibre GL JS before 5.5 reject the whole style and maplibre-native drop the layer; in the scene it reaches only maps with this control. Before 0.9.0 the control hid a fixed list of layers instead (option `hideLayers`, removed).
+A group sets `layout` and `paint` on the layers it names. With `split` (0.10.0) it moves the features `split.filter` picks out of each of those layers into a copy of the layer instead, with the id `<layer id>:<part>` (here `poi_generic_label_rank_4:landmarks_3d`), right above it: the layer as the style has it, without its `metadata`, with `split.layout` and `split.paint` on top. The layer itself gets the filter `["all", <its own filter, if any>, ["!", split.filter]]` (expression filters) and keeps the other features. The copies are no layers of the style: `queryRenderedFeatures` and layer events (`map.on("click", id, …)`) find the moved features under the copy's id.
+
+Why a copy: a paint value with `["global-state", …]` beside a `["get", …]` is data-driven, and MapLibre parses the whole source again on every change of the state (on every degree of tilt for `pitch`, for seconds on a busy map). In the copy, which holds only the landmarks, the fade needs no `["get", …]`: MapLibre evaluates it per frame. Without the transition of `0` each change of the state would fade over the default 300 ms. A layer is split once; a group that splits it again is skipped with a console warning. A copy the style already has (a style taken from `getStyle()` of a map with this control) stays as it is.
+
+The control sets them (and adds the copies) once the buildings source has loaded (without a working API key it answers 403, and the style stays as it is), sets them again after a diffed `setStyle` (which puts the style's values back), and restores the style's own values when the scene goes or the control is removed. Layers the style lacks are skipped. Keep such values out of the style layers themselves: an expression only newer renderers know, like `["global-state", "pitch"]`, makes MapLibre GL JS before 5.5 reject the whole style and maplibre-native drop the layer; in the scene it reaches only maps with this control. Before 0.9.0 the control hid a fixed list of layers instead (option `hideLayers`, removed).
 
 `building_3d.extrusion` lets the `Fill3DLayer` extrude the 2D footprints as well (maplibre-3d-layers ≥ 0.6.0, experimental), so that they get the shading and the fake ambient occlusion of the 3D buildings. The control passes it on as it is; hand the same footprints over by the zoom of the tile, so that none is drawn twice:
 
