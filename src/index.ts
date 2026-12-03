@@ -8,5 +8,6 @@ export type {
   Scene3dLibrary,
   Scene3dPosition,
   Scene3dStyleLayers,
+  Scene3dSplit,
   Scene3dControlEventType,
 } from "./Scene3dControl";

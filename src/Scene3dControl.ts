@@ -1,5 +1,14 @@
 import { Evented } from "maplibre-gl";
-import type { ControlPosition, CustomLayerInterface, FilterSpecification, IControl, Map as MaplibreMap, MapLibreEvent, MapSourceDataEvent } from "maplibre-gl";
+import type {
+  ControlPosition,
+  CustomLayerInterface,
+  FilterSpecification,
+  IControl,
+  LayerSpecification,
+  Map as MaplibreMap,
+  MapLibreEvent,
+  MapSourceDataEvent,
+} from "maplibre-gl";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -39,6 +48,23 @@ export interface Scene3dGltfLayer {
  */
 export interface Scene3dStyleLayers {
   layers: string[];
+  layout?: Record<string, Expression>;
+  paint?: Record<string, Expression>;
+  /** Moves some features of these layers into copies of the layers while the part shows, see {@link Scene3dSplit}. */
+  split?: Scene3dSplit;
+}
+
+/**
+ * `split` of a `style_layers` group: the features `filter` picks move out of each layer into a copy of it, with the id
+ * `<layer id>:<part>` (e.g. `poi_generic_label_rank_4:landmarks_3d`), right above the layer. The copy is the layer as
+ * the style has it, without its `metadata`, with `layout` / `paint` on top; the layer itself keeps the other features.
+ * A value that only the moved features need, such as a fade of the labels inside a landmark, then needs no
+ * `["get", …]`: with `["global-state", …]` beside a `["get", …]` MapLibre parses the whole source again on every change
+ * of the state. The group's own `layout` / `paint` still go to the layer itself. Expression filters only. A layer is
+ * split once: a later group that splits it again is skipped with a console warning.
+ */
+export interface Scene3dSplit {
+  filter: FilterSpecification;
   layout?: Record<string, Expression>;
   paint?: Record<string, Expression>;
 }
@@ -156,8 +182,9 @@ function withCurrentNames(scene: Scene3dManifest): Scene3dManifest {
 const hasBuildings = (scene: Scene3dManifest) => !!(scene.building_extruded || scene.building_3d);
 /** Whether a scene reads the buildings source: for its buildings or its landmarks. */
 const usesBuildingsSource = (scene: Scene3dManifest) => hasBuildings(scene) || !!scene.landmarks_3d;
-/** The style layers the scene's parts adjust while they show (`style_layers` of every entry). */
-const styleLayersOf = (scene: Scene3dManifest) => [scene.building_extruded, scene.building_3d, scene.landmarks_3d].flatMap((part) => part?.style_layers ?? []);
+/** The style layer groups the scene's parts adjust while they show (`style_layers` of every entry), with the part's name. */
+const styleLayersOf = (scene: Scene3dManifest) =>
+  (["building_extruded", "building_3d", "landmarks_3d"] as const).flatMap((part) => (scene[part]?.style_layers ?? []).map((group) => ({ part, group })));
 /** Whether the scene adjusts style layers: once its buildings source has loaded. */
 const adjustsStyleLayers = (scene: Scene3dManifest) => usesBuildingsSource(scene) && styleLayersOf(scene).length > 0;
 /** The landmarks among the features of the source layer `buildings3d`, unless the scene names another filter. */
@@ -203,8 +230,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private libPromise?: Promise<Scene3dLibrary>;
   private custom: CustomLayerInterface[] = [];
   private native: string[] = [];
-  /** The style's own values of the layer properties the scene adjusts, by `layout|paint` + layer id + property. */
-  private adjusted = new Map<string, { id: string; kind: "layout" | "paint"; property: string; value: unknown }>();
+  /** The style's own values of the layer properties the scene adjusts, by `layout|paint|filter` + layer id + property. */
+  private adjusted = new Map<string, { id: string; kind: "layout" | "paint" | "filter"; property: string; value: unknown }>();
+  /** The copies of style layers that `split` added (`<layer id>:<part>`). */
+  private copies: string[] = [];
   private loadedStyle: StyleHandle = undefined;
   private pitch: number | null = null;
   private building = false;
@@ -381,7 +410,12 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     }
     if (!this.scene) return;
     if (this.custom.some((l) => !map.getLayer(l.id))) this.refresh();
-    else if (this.native.some((id) => !map.getLayer(id)) || (usesBuildingsSource(this.scene) && !map.getSource(this.sourceId()))) this.restoreNative();
+    else if (
+      this.native.some((id) => !map.getLayer(id)) ||
+      this.copies.some((id) => !map.getLayer(id)) ||
+      (usesBuildingsSource(this.scene) && !map.getSource(this.sourceId()))
+    )
+      this.restoreNative();
     else this.syncPitch();
   }
 
@@ -495,8 +529,9 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const scene = this.scene!;
     this.building = true;
     try {
-      for (const id of this.native) if (map.getLayer(id)) map.removeLayer(id);
+      for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
       this.native = [];
+      this.copies = [];
       // The new style brought its own values for the layers we adjust (the diff put them back); remember those.
       this.adjusted.clear();
       // Under the 3D layers with the same position again, as in a full build.
@@ -593,18 +628,20 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     try {
       this.removeCustom();
       if (map) {
-        for (const id of this.native) if (map.getLayer(id)) map.removeLayer(id);
+        for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
         if (map.getSource(this.sourceId()) && this.styleReady()) map.removeSource(this.sourceId());
         if (restore && this.styleReady()) {
           const props = styleProps(map);
           for (const { id, kind, property, value } of this.adjusted.values()) {
             if (!map.getLayer(id)) continue;
             if (kind === "layout") props.setLayoutProperty(id, property, value);
-            else props.setPaintProperty(id, property, value);
+            else if (kind === "paint") props.setPaintProperty(id, property, value);
+            else map.setFilter(id, (value ?? null) as FilterSpecification | null);
           }
         }
       }
       this.native = [];
+      this.copies = [];
       this.adjusted.clear();
       this.scene = null;
       this.sourceOk = false;
@@ -638,22 +675,65 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private adjustStyleLayers() {
     const map = this.map!;
     const props = styleProps(map);
-    for (const group of styleLayersOf(this.scene!)) {
-      for (const id of group.layers) {
-        if (!map.getLayer(id)) continue;
-        for (const kind of ["layout", "paint"] as const) {
-          for (const [property, value] of Object.entries(group[kind] ?? {})) {
-            const key = `${kind}|${id}|${property}`;
-            if (!this.adjusted.has(key)) {
-              const own = kind === "layout" ? props.getLayoutProperty(id, property) : props.getPaintProperty(id, property);
-              this.adjusted.set(key, { id, kind, property, value: own });
+    const groups = styleLayersOf(this.scene!);
+    // The layers as the style has them, for the copies; getStyle() clones every layer, so only when a group splits.
+    const specs = groups.some(({ group }) => group.split) ? new Map(map.getStyle().layers.map((l) => [l.id, l])) : undefined;
+    const split = new Set<string>();
+    const building = this.building;
+    this.building = true; // adding a copy fires styledata
+    try {
+      for (const { part, group } of groups) {
+        for (const id of group.layers) {
+          if (!map.getLayer(id)) continue;
+          if (group.split) this.splitLayer(id, part, group.split, specs!.get(id), split);
+          for (const kind of ["layout", "paint"] as const) {
+            for (const [property, value] of Object.entries(group[kind] ?? {})) {
+              const key = `${kind}|${id}|${property}`;
+              if (!this.adjusted.has(key)) {
+                const own = kind === "layout" ? props.getLayoutProperty(id, property) : props.getPaintProperty(id, property);
+                this.adjusted.set(key, { id, kind, property, value: own });
+              }
+              if (kind === "layout") props.setLayoutProperty(id, property, value);
+              else props.setPaintProperty(id, property, value);
             }
-            if (kind === "layout") props.setLayoutProperty(id, property, value);
-            else props.setPaintProperty(id, property, value);
           }
         }
       }
+    } finally {
+      this.building = building;
     }
+  }
+
+  /** `split`: the features `split.filter` picks move from the style layer `id` into a copy right above it. */
+  private splitLayer(id: string, part: string, split: Scene3dSplit, spec: LayerSpecification | undefined, done: Set<string>) {
+    const map = this.map!;
+    if (done.has(id)) {
+      this.warnOnce(`split-${id}`, `Scene3dControl: style layer "${id}" is split more than once, only the first split applies`);
+      return;
+    }
+    done.add(id);
+    const copy = `${id}:${part}`;
+    // A copy the style brings itself (e.g. a style taken from getStyle() of a map with this control) stays as it is.
+    if (!spec || map.getLayer(copy)) return;
+    const own = { ...spec } as LayerSpecification & { filter?: FilterSpecification; layout?: object; paint?: object; metadata?: unknown };
+    delete own.metadata; // the legend and other tools that read it would list the layer twice
+    const order = map.getLayersOrder();
+    map.addLayer(
+      {
+        ...own,
+        id: copy,
+        filter: own.filter ? ["all", own.filter, split.filter] : split.filter,
+        layout: { ...own.layout, ...split.layout },
+        paint: { ...own.paint, ...split.paint },
+      } as LayerSpecification,
+      order[order.indexOf(id) + 1],
+    );
+    this.copies.push(copy);
+    const key = `filter|${id}|`;
+    if (!this.adjusted.has(key)) this.adjusted.set(key, { id, kind: "filter", property: "", value: map.getFilter(id) });
+    const ownFilter = this.adjusted.get(key)!.value as FilterSpecification | undefined;
+    const rest = ["!", split.filter];
+    map.setFilter(id, (ownFilter ? ["all", ownFilter, rest] : rest) as FilterSpecification);
   }
 
   private withKey(url: string): string {
