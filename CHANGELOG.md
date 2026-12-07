@@ -1,5 +1,11 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.10.2
+
+### Patch Changes
+
+- Bundles @maptoolkit/maplibre-3d-layers 0.8.1.
+
 ## 0.10.1
 
 ### Patch Changes
