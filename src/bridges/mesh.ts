@@ -16,6 +16,8 @@ const SLAB = 0.5;
 const FOOT = 4;
 /** At an abutment the deck lies this far under the terrain, so that it comes out of it instead of ending in a step. */
 const SUNK = 0.1;
+/** ... and it is narrower there by this share. */
+const NARROWED = 0.12;
 /** Along the approach the deck has a parapet only where it stands at least this high above the ground. */
 const PARAPET_FROM = 0.8;
 /** An arched viaduct needs this height above the ground, and this length. */
@@ -65,7 +67,9 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
     const sum: Point = [before[0] + after[0], before[1] + after[1]];
     const l = Math.hypot(...sum);
     const dir: Point = l > 0.1 ? [sum[0] / l, sum[1] / l] : after;
-    const miter = 1 / Math.max(0.6, dir[0] * after[0] + dir[1] * after[1]);
+    const up = rising(bridge, s.at);
+    // Narrower where it comes out of the terrain: no corners beside the road, which the style may draw narrower.
+    const miter = (1 - NARROWED * (1 - up)) / Math.max(0.6, dir[0] * after[0] + dir[1] * after[1]);
     return {
       x: s.x,
       y: s.y,
@@ -73,7 +77,7 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
       left: [-dir[1] * miter, dir[0] * miter],
       ground: s.ground,
       base: s.base,
-      deck: s.camber - SUNK + (LIFT + lift + SUNK) * rising(bridge, s.at),
+      deck: s.camber - SUNK + (LIFT + lift + SUNK) * up,
     };
   });
   const at = (distance: number): Frame => {

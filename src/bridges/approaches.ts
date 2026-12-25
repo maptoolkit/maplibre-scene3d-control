@@ -77,7 +77,11 @@ export function approaches(ends: FreeEnd[], ways: Road[]): Point[][] {
     let isEnd = false;
     while (length < most) {
       const p = line[line.length - 1];
-      const next = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
+      const near = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
+      // The edge of a tile right at a joint leaves a scrap of the way with both of its ends here: on to what follows it.
+      const scraps = near.filter((t, i) => near.findIndex(({ way }) => way === t.way) < i).map(({ way }) => way);
+      for (const way of scraps) chain.add(way);
+      const next = near.filter(({ way }) => !scraps.includes(way));
       // None: another bridge, a tunnel, a dead end or what has not loaded. More than one: a junction.
       if (next.length !== 1) {
         isEnd = true;
