@@ -1,3 +1,4 @@
+import { LONGEST } from "./approaches";
 import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { BRIDGE_PARTS, buildMesh, VERTEX_FLOATS } from "./mesh";
@@ -98,6 +99,9 @@ function parseColor(css: string, fallback: string): [number, number, number] {
 
 /** MapLibre tells the tile of a queried feature, but its types do not. */
 type TileFeature = ReturnType<MaplibreMap["querySourceFeatures"]>[number] & { tile?: { z: number; x: number; y: number } };
+
+/** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
+type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Pick<BridgePiece, "points" | "open" | "missing">[];
 
 /** The part of a line inside a box, as the runs it falls into; `cut` tells whether a run's ends lie on the box's edge. */
 export function clipLine(line: Point[], [x0, y0, x1, y1]: [number, number, number, number]): { points: Point[]; cut: [boolean, boolean] }[] {
@@ -296,10 +300,11 @@ export class BridgeLayer implements CustomLayerInterface {
       const c = MercatorCoordinate.fromLngLat(new LngLat(lng, lat));
       return [(c.x - origin.x) / scale, (origin.y - c.y) / scale];
     };
-    const pieces = this.pieces(map, origin, scale, toLocal);
+    const cut = this.cutter(map, origin, scale, toLocal);
+    const pieces = this.pieces(map, cut);
     // The key is in mercator, the origin moves with the map.
     const at = (p: Point) => `${Math.round((origin.x + p[0] * scale) * 1e8)},${Math.round((origin.y - p[1] * scale) * 1e8)}`;
-    const key = pieces.map((p) => `${p.kind}${p.open}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
+    const key = pieces.map((p) => `${p.kind}${p.open}${p.missing}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
     const loaded = map.areTilesLoaded();
     const rounded = (h: number | undefined) => (h === undefined ? NaN : Math.round(h * 10));
     if (key === this.key && (this.remembered || !loaded) && this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))) return;
@@ -325,11 +330,15 @@ export class BridgeLayer implements CustomLayerInterface {
       }
       return undefined;
     };
-    const bridges = buildBridges(pieces, ground, recall);
+    const ways = this.ways(map, cut);
+    const bridges = buildBridges(pieces, ground, recall, ways);
     if (this.decks.size > MEMORY_MAX) this.decks.clear();
     // Not from coarse terrain or half of an interchange while tiles still load.
     if (loaded) for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
-    const mesh = buildMesh(bridges, this.roads(map, toLocal));
+    const mesh = buildMesh(
+      bridges,
+      ways.filter((way) => way.width > 0),
+    );
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
@@ -338,25 +347,47 @@ export class BridgeLayer implements CustomLayerInterface {
     map.triggerRepaint();
   }
 
-  /** What runs on the ground, for the piers to keep off. */
-  private roads(map: MaplibreMap, toLocal: (p: number[]) => Point): Road[] {
+  /** What runs on the ground: piers keep off it, and the bridges go over into it. */
+  private ways(map: MaplibreMap, cut: Cutter): Road[] {
     const { source, sourceLayer, tileZoom } = this.options;
     const filter = [
       "all",
       [">=", ["zoom"], tileZoom],
       ["!", ["in", ["get", "crossing"], ["literal", ["bridge", "tunnel"]]]],
-      ["in", ["get", "type"], ["literal", Object.keys(ROAD_WIDTHS)]],
+      ["in", ["get", "type"], ["literal", [...Object.keys(ROAD_WIDTHS), "path"]]],
     ] as never;
-    return (map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[]).flatMap(({ geometry, properties }) => {
-      const lines = geometry.type === "LineString" ? [geometry.coordinates] : geometry.type === "MultiLineString" ? geometry.coordinates : [];
-      const width = properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[String(properties?.type)];
-      return lines.map((line: number[][]) => ({ points: line.map(toLocal), width }));
+    return (map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[]).flatMap((feature) => {
+      const { properties } = feature;
+      const type = String(properties?.type);
+      const width = type === "path" ? 0 : properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[type];
+      const family = type === "path" ? "path" : type === "railway" ? "track" : "road";
+      return cut(feature).map(({ points }): Road => ({ points, width, family }));
     });
   }
 
-  /** The bridge lines of the loaded tiles, each cut at its tile's edge: beyond it the tile repeats its neighbours. */
-  private pieces(map: MaplibreMap, origin: MercatorCoordinate, scale: number, toLocal: (p: number[]) => Point): BridgePiece[] {
+  private pieces(map: MaplibreMap, cut: Cutter): BridgePiece[] {
     const { source, sourceLayer, kinds, tileZoom } = this.options;
+    const collect = (filter: FilterSpecification, wanted?: (points: Point[]) => boolean) =>
+      (map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[]).flatMap((feature): BridgePiece[] => {
+        const { properties } = feature;
+        const kind = kindOf(properties, kinds);
+        return kind ? cut(feature, wanted).map((piece) => ({ ...piece, kind, ramp: properties?.ramp === 1, layer: Number(properties?.layer ?? 0) })) : [];
+      });
+    const pieces = collect(this.filter);
+    // The stairs up to a path's bridge are not part of it in the data.
+    if (kinds.includes("path") && kinds.includes("steps")) {
+      const ends = new Grid<Point>(SNAP_M);
+      for (const { kind, points } of pieces) if (kind === "path") for (const p of [points[0], points[points.length - 1]]) ends.add(...p, p);
+      const atEnd = (p: Point) => ends.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < SNAP_M);
+      const stairs = ["all", [">=", ["zoom"], tileZoom], STAIRS_FILTER] as unknown as FilterSpecification;
+      pieces.push(...collect(stairs, (points) => atEnd(points[0]) !== atEnd(points[points.length - 1])));
+    }
+    return pieces;
+  }
+
+  /** Cuts the lines of features at the edges of their tiles: beyond them a tile repeats its neighbours. */
+  private cutter(map: MaplibreMap, origin: MercatorCoordinate, scale: number, toLocal: (p: number[]) => Point): Cutter {
+    const { source, sourceLayer, tileZoom } = this.options;
     const loaded = new Set(
       (map.querySourceFeatures(source, { sourceLayer, filter: [">=", ["zoom"], tileZoom] as never }) as TileFeature[]).map(({ tile }) =>
         tile ? `${tile.z}/${tile.x}/${tile.y}` : "",
@@ -372,20 +403,15 @@ export class BridgeLayer implements CustomLayerInterface {
       for (let d = 0; z - d >= 0; d++) if (loaded.has(`${z - d}/${x >> d}/${y >> d}`)) return true;
       return within.has(`${z}/${x}/${y}`);
     };
-    const query = (filter: FilterSpecification) => map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[];
-    const pieces: BridgePiece[] = [];
-    const add = ({ geometry, properties, tile }: TileFeature, wanted: (points: Point[]) => boolean = () => true) => {
+    return ({ geometry, tile }, wanted = () => true) => {
+      const pieces: ReturnType<Cutter> = [];
       const lines = geometry.type === "LineString" ? [geometry.coordinates] : geometry.type === "MultiLineString" ? geometry.coordinates : [];
-      const kind = kindOf(properties, kinds);
-      if (!kind || !lines.length) return;
-      const ramp = properties?.ramp === 1;
-      const layer = Number(properties?.layer ?? 0);
       let box: [number, number, number, number] | undefined;
       if (tile) {
         // A coarser tile still there while its children load: the coarser one alone, or the bridge would double.
         let covered = false;
         for (let d = 1; d <= tile.z; d++) covered ||= loaded.has(`${tile.z - d}/${tile.x >> d}/${tile.y >> d}`);
-        if (covered) return;
+        if (covered) return pieces;
         const size = 1 / 2 ** tile.z / scale;
         const x0 = -origin.x / scale + tile.x * size;
         const y1 = origin.y / scale - tile.y * size;
@@ -395,7 +421,7 @@ export class BridgeLayer implements CustomLayerInterface {
         const points = line.map(toLocal);
         if (!wanted(points)) continue;
         if (!box || !tile) {
-          pieces.push({ points, kind, ramp, layer });
+          pieces.push({ points });
           continue;
         }
         const [x0, y0, x1, y1] = box;
@@ -410,19 +436,22 @@ export class BridgeLayer implements CustomLayerInterface {
           ][side];
           return !isLoaded(tile.z, tile.x + dx, tile.y + dy);
         };
-        for (const { points: part, cut } of clipLine(points, box))
-          pieces.push({ points: part, kind, ramp, layer, open: [cut[0] && open(part[0]), cut[1] && open(part[part.length - 1])] });
+        /** The sides on which the next tile is close and has not loaded: the way that goes on there may be in it. */
+        const missing = ([x, y]: Point) =>
+          [
+            [x - x0, -1, 0],
+            [x1 - x, 1, 0],
+            [y1 - y, 0, -1],
+            [y - y0, 0, 1],
+          ]
+            .map(([gap, dx, dy]) => +(gap < LONGEST && !isLoaded(tile.z, tile.x + dx, tile.y + dy)))
+            .join("");
+        for (const { points: part, cut } of clipLine(points, box)) {
+          const ends = [part[0], part[part.length - 1]];
+          pieces.push({ points: part, open: [cut[0] && open(ends[0]), cut[1] && open(ends[1])], missing: ends.map(missing).join("") });
+        }
       }
+      return pieces;
     };
-    for (const feature of query(this.filter)) add(feature);
-    // The stairs up to a path's bridge are not part of it in the data.
-    if (kinds.includes("path") && kinds.includes("steps")) {
-      const ends = new Grid<Point>(SNAP_M);
-      for (const { kind, points } of pieces) if (kind === "path") for (const p of [points[0], points[points.length - 1]]) ends.add(...p, p);
-      const atEnd = (p: Point) => ends.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < SNAP_M);
-      const stairs = query(["all", [">=", ["zoom"], tileZoom], STAIRS_FILTER] as unknown as FilterSpecification);
-      for (const feature of stairs) add(feature, (points) => atEnd(points[0]) !== atEnd(points[points.length - 1]));
-    }
-    return pieces;
   }
 }

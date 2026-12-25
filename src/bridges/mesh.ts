@@ -1,4 +1,4 @@
-import { closest, Grid, type Bridge } from "./network";
+import { closest, Grid, rising, type Bridge } from "./network";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
 /** The parts in the order of their index in the vertices. */
@@ -14,6 +14,10 @@ const LIFT_OVER_RAMP = 0.15;
 const SLAB = 0.5;
 /** Piers and abutments reach this far into the ground, for slopes and for coarser terrain farther away. */
 const FOOT = 4;
+/** At an abutment the deck lies this far under the terrain, so that it comes out of it instead of ending in a step. */
+const SUNK = 0.1;
+/** Along the approach the deck has a parapet only where it stands at least this high above the ground. */
+const PARAPET_FROM = 0.8;
 /** An arched viaduct needs this height above the ground, and this length. */
 const ARCH_MIN_HEIGHT = 10;
 const ARCH_MIN_LENGTH = 40;
@@ -119,7 +123,7 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
       left: [-dir[1] * miter, dir[0] * miter],
       ground: s.ground,
       base: s.base,
-      deck: s.camber + LIFT + lift,
+      deck: s.camber - SUNK + (LIFT + lift + SUNK) * rising(bridge, s.at),
     };
   });
   const at = (distance: number): Frame => {
@@ -203,6 +207,24 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
       mesh.quad(beside(a, ...p), beside(a, ...q), beside(b, ...q), beside(b, ...p), out, part);
     }
   }
+}
+
+/** The solid stretch at an end of the bridge, walls down into the ground on both sides. */
+function addAbutment(mesh: MeshBuilder, frames: Frame[], { stations }: Bridge, at: (s: number) => Frame, [from, to]: [number, number], half: number) {
+  const line = [at(from), ...frames.filter((_, i) => stations[i].at > from + 0.5 && stations[i].at < to - 0.5), at(to)];
+  const foot = (f: Frame, side: number): Vertex => {
+    const [x, y] = beside(f, side, 0);
+    return [x, y, Math.min(f.ground, f.base), -FOOT];
+  };
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    for (const s of [half, -half]) mesh.quad(foot(a, s), foot(b, s), beside(b, s, -SLAB), beside(a, s, -SLAB), [a.left[0] * s, a.left[1] * s, 0], "structure");
+  }
+  for (const [f, sign] of [
+    [line[0], -1],
+    [line[line.length - 1], 1],
+  ] as const)
+    mesh.quad(foot(f, -half), foot(f, half), beside(f, half, -SLAB), beside(f, -half, -SLAB), [f.dir[0] * sign, f.dir[1] * sign, 0], "structure");
 }
 
 /** Round arches on piers between s = 0 and the bridge's length. */
@@ -303,30 +325,38 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
     const profile: BridgeProfile = BRIDGE_PROFILES[bridge.kind];
     const half = bridge.width / 2;
     const height = Math.max(...frames.map((f) => f.base + f.deck - f.ground));
-    const arched = profile.construction === "viaduct" && height >= ARCH_MIN_HEIGHT && bridge.length >= ARCH_MIN_LENGTH;
+    // Piers and arches carry the bridge itself, not its approaches.
+    const [before, after] = bridge.approach;
+    const length = bridge.length - before - after;
+    const on = (s: number) => at(before + s);
+    const arched = profile.construction === "viaduct" && height >= ARCH_MIN_HEIGHT && length >= ARCH_MIN_LENGTH;
     const { min, max, perHeight } = profile.span;
     const target = Math.min(max, Math.max(min, height * perHeight));
-    const spans = bridge.length <= profile.freeSpan ? 1 : Math.ceil(bridge.length / target);
-    const depth = arched ? SLAB + 0.8 : Math.min(profile.depth ?? 3, Math.max(1.2, bridge.length / spans / 18));
+    const spans = length <= profile.freeSpan ? 1 : Math.ceil(length / target);
+    const depth = arched ? SLAB + 0.8 : Math.min(profile.depth ?? 3, Math.max(1.2, length / spans / 18));
 
     addDeck(
       mesh,
       bridge,
       frames,
       depth,
-      frames.map((f) => [isEdge(bridge, f, half), isEdge(bridge, f, -half)]),
+      frames.map((f, i) => {
+        const s = bridge.stations[i].at;
+        const low = (s < before || s > bridge.length - after) && f.base + f.deck - f.ground < PARAPET_FROM;
+        return [!low && isEdge(bridge, f, half), !low && isEdge(bridge, f, -half)];
+      }),
     );
 
     if (bridge.carried) continue;
     const hangs = profile.hangsFrom !== undefined && height > profile.hangsFrom;
-    if (arched) addArches(mesh, bridge, at, height);
+    if (arched) addArches(mesh, { ...bridge, length }, on, height);
     else {
       let standing = 0; // where the last pier stands
       for (let i = 0; i <= spans && !hangs; i++) {
         const end = i === 0 ? 0 : i === spans ? 1 : undefined;
         if (end !== undefined && bridge.abutment[end]) continue;
-        let place = (bridge.length * i) / spans;
-        let f = at(place);
+        let place = (length * i) / spans;
+        let f = on(place);
         const placed = piers.near(f.x, f.y);
         // A junction is the end of several bridges, its pier stands once.
         if (end !== undefined) {
@@ -334,7 +364,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
           if (junctions.near(x, y).some((p) => Math.hypot(p[0] - x, p[1] - y) < 3)) continue;
           junctions.add(x, y, [x, y]);
         }
-        const reach = (bridge.length / spans) * 0.4;
+        const reach = (length / spans) * 0.4;
         // Bridges side by side have their piers in one row across.
         if (end === undefined) {
           const shifts = placed.map(({ point }) => {
@@ -342,7 +372,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
             return { along: dx * f.dir[0] + dy * f.dir[1], across: Math.abs(dy * f.dir[0] - dx * f.dir[1]) };
           });
           const row = shifts.filter((s) => Math.abs(s.along) < reach && s.across < PIER_ROW).sort((a, b) => Math.abs(a.along) - Math.abs(b.along))[0];
-          if (row) f = at((place += row.along));
+          if (row) f = on((place += row.along));
         }
         const clear = f.base + f.deck - depth - f.ground;
         if (clear < PIER_MIN_HEIGHT) continue;
@@ -353,9 +383,9 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
           // The nearest free place along the bridge. None: do without the pier if the span allows, else let it stand.
           let free: number | undefined;
           for (let d = PIER_STEP; d <= reach && free === undefined; d += PIER_STEP)
-            free = [place + d, place - d].find((p) => p >= 0 && p <= bridge.length && isFree(at(p)));
-          if (free === undefined && (bridge.length * Math.min(spans, i + 1)) / spans - standing <= max) continue;
-          if (free !== undefined) f = at((place = free));
+            free = [place + d, place - d].find((p) => p >= 0 && p <= length && isFree(on(p)));
+          if (free === undefined && (length * Math.min(spans, i + 1)) / spans - standing <= max) continue;
+          if (free !== undefined) f = on((place = free));
         }
         standing = place;
         piers.add(f.x, f.y, { point: [f.x, f.y] });
@@ -365,9 +395,9 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
       }
     }
     // Abutments: the deck's ends stand on a wall into the ground.
-    const deep = Math.min(3, bridge.length / 3);
-    if (bridge.abutment[0]) block(mesh, at(0), [0, deep], half - 0.1, -SLAB);
-    if (bridge.abutment[1]) block(mesh, at(bridge.length), [-deep, 0], half - 0.1, -SLAB);
+    const deep = Math.min(3, length / 3);
+    if (bridge.abutment[0]) addAbutment(mesh, frames, bridge, at, [0, before + deep], half - 0.1);
+    if (bridge.abutment[1]) addAbutment(mesh, frames, bridge, at, [bridge.length - after - deep, bridge.length], half - 0.1);
   }
   return mesh.result();
 }
