@@ -386,6 +386,9 @@ describe("buildMesh", () => {
     const bridges = buildBridges([piece(line(0), { kind: "primary" }), piece(line(8), { kind: "path" })], valley);
     const [road, path] = (["primary", "path"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
     expect(path.carried).toBe(true);
+    // Where the two overlap the path wins, rather than flicker with the road.
+    const top = (bridge: typeof road, part: string) => Math.max(...vertices(buildMesh([bridge])).flatMap((v) => (v.part === part ? [v.offset] : [])));
+    expect(top(path, "path")).toBeGreaterThan(top(road, "motorway") + 0.1);
     path.stations.forEach((s, i) => expect(s.base + s.camber).toBeCloseTo(road.stations[i].base + road.stations[i].camber));
     expect(Math.min(...vertices(buildMesh([path])).map((v) => v.offset))).toBeGreaterThan(-3);
   });

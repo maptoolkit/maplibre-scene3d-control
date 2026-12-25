@@ -102,6 +102,9 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
     const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     return [(b.x - a.x) / d, (b.y - a.y) / d];
   };
+  const { surface } = BRIDGE_PROFILES[bridge.kind];
+  // A path beside a road overlaps its deck: a sidewalk on top of it.
+  const lift = bridge.ramp ? 0 : bridge.carried && surface === "path" ? LIFT_OVER_RAMP * 2 : surface === "ramp" ? LIFT_OVER_RAMP / 2 : LIFT_OVER_RAMP;
   const frames = stations.map((s, i): Frame => {
     const before = unit(Math.max(0, i - 1));
     const after = unit(Math.min(stations.length - 2, i));
@@ -116,7 +119,7 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
       left: [-dir[1] * miter, dir[0] * miter],
       ground: s.ground,
       base: s.base,
-      deck: s.camber + LIFT + (bridge.ramp ? 0 : !bridge.carried && BRIDGE_PROFILES[bridge.kind].surface === "ramp" ? LIFT_OVER_RAMP / 2 : LIFT_OVER_RAMP),
+      deck: s.camber + LIFT + lift,
     };
   });
   const at = (distance: number): Frame => {
