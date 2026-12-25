@@ -1,10 +1,10 @@
+import { MeshBuilder as Builder, type Vec, type Vertex } from "../mesh";
 import { closest, Grid, type Bridge } from "./network";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
 /** The parts in the order of their index in the vertices. */
 export const BRIDGE_PARTS: readonly BridgePart[] = ["structure", "motorway", "ramp", "ballast", "rail", "path"];
-/** Floats per vertex: x, y, base (scales with the terrain's exaggeration), offset (does not), normal, part. */
-export const VERTEX_FLOATS = 8;
+type MeshBuilder = Builder<BridgePart>;
 
 /** The deck lies this far above its ends' ground, so that it does not flicker with the terrain. */
 const LIFT = 0.15;
@@ -27,10 +27,6 @@ const PIER_STEP = 2;
 /** Below this height above the ground a pier would not show. */
 const PIER_MIN_HEIGHT = 2;
 
-/** A vertex before it has a normal: `z` in two parts, see VERTEX_FLOATS. */
-type Vertex = [x: number, y: number, base: number, offset: number];
-type Vec = [number, number, number];
-
 /** The bridge at some distance along it: position, direction, the way to its left, heights. */
 interface Frame {
   x: number;
@@ -43,52 +39,6 @@ interface Frame {
   base: number;
   /** Offset of the deck's surface. */
   deck: number;
-}
-
-class MeshBuilder {
-  private data = new Float32Array(1 << 16);
-  private length = 0;
-
-  /** Two triangles a-b-c-d, lit from the side `out` points to. */
-  quad(a: Vertex, b: Vertex, c: Vertex, d: Vertex, out: Vec, part: BridgePart) {
-    // The diagonals: unlike two sides they give a normal when one side has no length.
-    const [ux, uy, uz] = [c[0] - a[0], c[1] - a[1], c[2] + c[3] - a[2] - a[3]];
-    const [vx, vy, vz] = [d[0] - b[0], d[1] - b[1], d[2] + d[3] - b[2] - b[3]];
-    const [nx, ny, nz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    if (length < 1e-6) return;
-    const scale = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / length;
-    if (this.length + 6 * VERTEX_FLOATS > this.data.length) {
-      const grown = new Float32Array(this.data.length * 2);
-      grown.set(this.data);
-      this.data = grown;
-    }
-    const index = BRIDGE_PARTS.indexOf(part);
-    const { data } = this;
-    const add = (p: Vertex) => {
-      let n = this.length;
-      data[n++] = p[0];
-      data[n++] = p[1];
-      data[n++] = p[2];
-      data[n++] = p[3];
-      data[n++] = nx * scale;
-      data[n++] = ny * scale;
-      data[n++] = nz * scale;
-      data[n++] = index;
-      this.length = n;
-    };
-    add(a);
-    add(b);
-    add(c);
-    add(a);
-    add(c);
-    add(d);
-  }
-
-  /** The vertices so far. */
-  result(): Float32Array {
-    return this.data.slice(0, this.length);
-  }
 }
 
 /** Distances from the bridge's axis (left positive) and offsets from the deck, joined by a face from station to station. */
@@ -252,7 +202,7 @@ function addArches(mesh: MeshBuilder, bridge: Bridge, at: (s: number) => Frame, 
 
 /** One vertex list for all bridges, see VERTEX_FLOATS; triangles. Piers keep off the `roads` on the ground where they can. */
 export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
-  const mesh = new MeshBuilder();
+  const mesh = new Builder(BRIDGE_PARTS);
   const all = bridges.map((bridge) => ({ bridge, ...framesOf(bridge) }));
 
   // Tracks and carriageways side by side, ramps joining: no parapet where another deck goes on.

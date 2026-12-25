@@ -10,6 +10,8 @@ import type {
   MapSourceDataEvent,
 } from "maplibre-gl";
 import { BridgeLayer } from "./bridges/BridgeLayer";
+import { LiftLayer } from "./lifts/LiftLayer";
+import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BRIDGE_PROFILES, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
@@ -122,6 +124,21 @@ export interface Scene3dManifest {
     /** CSS colours that replace the defaults, which match the Summer style. */
     colors?: Partial<Record<BridgePart, string>>;
   };
+  /**
+   * The style's aerial lifts in 3D while the map has terrain, instead of their lines on the ground: ropes on pylons with
+   * cabins, chairs or bars. Also drawn by the control itself from the tiles of `source`.
+   */
+  lifts_3d?: {
+    position?: Scene3dPosition;
+    source?: string;
+    "source-layer"?: string;
+    /** The kinds to build, values of the tiles' `subtype`; all but the drag lifts when missing, which the styles only show with the pistes. */
+    types?: LiftKind[];
+    /** Zoom of the tiles (not of the map) from which on their lifts are built (default 14). */
+    tile_zoom?: number;
+    /** CSS colours that replace the defaults. */
+    colors?: Partial<Record<LiftPart, string>>;
+  };
   /** @deprecated The name of `building_extruded` before 0.8.0, still read when `building_extruded` is missing. */
   lod1?: Scene3dManifest["building_extruded"];
   /** @deprecated The name of `building_3d` before 0.8.0, still read when `building_3d` is missing. */
@@ -215,6 +232,11 @@ function bridgesOf(scene: Scene3dManifest) {
   const { source = "mtk", "source-layer": sourceLayer = "road", types = BRIDGE_KINDS, tile_zoom: tileZoom = 14 } = scene.bridges_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: BRIDGE_KINDS.filter((k) => types.includes(k)) };
 }
+/** `lifts_3d` with its defaults. */
+function liftsOf(scene: Scene3dManifest) {
+  const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
+  return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
+}
 /** Whether a filter has the syntax from before expressions, which cannot be combined with one. */
 function isLegacyFilter(filter: unknown): boolean {
   if (!Array.isArray(filter)) return false;
@@ -273,9 +295,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private building = false;
   private generation = 0;
   private warned = new Set<string>();
-  private bridges?: BridgeLayer;
-  /** The style's line layers that leave out the bridges drawn in 3D. */
-  private bridgeLines: string[] = [];
+  /** The bridges and lifts, and which of the style's lines each of them replaces. */
+  private terrainLayers: { layer: BridgeLayer | LiftLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] = [];
+  /** The style's line layers that leave out what is drawn in 3D. */
+  private replacedLines: { id: string; without: unknown[] }[] = [];
   /** Stops waiting for the buildings source (see adjustOnceBuildingsLoad). */
   private stopWaiting?: () => void;
   /** The scene last read from the style or override (also an unsupported one), and as JSON; null for none. */
@@ -448,7 +471,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.sceneRef = next; // the same scene in a new object
     }
     if (!this.scene) return;
-    if (this.custom.some((l) => !map.getLayer(l.id)) || (this.bridges && !map.getLayer(this.bridges.id))) this.refresh();
+    if (this.custom.some((l) => !map.getLayer(l.id)) || this.terrainLayers.some(({ layer }) => !map.getLayer(layer.id))) this.refresh();
     else if (
       this.native.some((id) => !map.getLayer(id)) ||
       this.copies.some((id) => !map.getLayer(id)) ||
@@ -457,10 +480,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.restoreNative();
     else {
       // The style put the filters of its lines back.
-      const line = this.bridgeLines.find((id) => map.getLayer(id));
-      if (line && !this.leavesOutBridges(line)) {
-        for (const id of this.bridgeLines) this.adjusted.delete(`filter|${id}|`);
-        this.leaveOutBridges();
+      const line = this.replacedLines.find(({ id }) => map.getLayer(id));
+      if (line && !this.leavesOut(line.id, line.without)) {
+        for (const { id } of this.replacedLines) this.adjusted.delete(`filter|${id}|`);
+        this.leaveOutLines();
       }
       this.syncPitch();
     }
@@ -516,7 +539,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         this.syncPitch();
         if (adjustsStyleLayers(scene)) this.adjustOnceBuildingsLoad(generation);
         this.addNative(scene);
-        this.addBridges(scene);
+        this.addTerrainLayers(scene);
         if (this.lib) this.addCustom(scene, generation);
         else if (map.getZoom() >= this.options.minzoom) this.loadCustom(scene, generation);
       }
@@ -591,7 +614,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           this.adjustOnceBuildingsLoad(this.generation);
         }
       }
-      this.leaveOutBridges();
+      this.leaveOutLines();
       this.pitch = null;
       this.syncPitch();
     } finally {
@@ -672,81 +695,103 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     else layer.onRemove?.(map, undefined as unknown as WebGL2RenderingContext);
   }
 
-  // ---------------------------------------------------------------- bridges
+  // ---------------------------------------------------------------- bridges and lifts
 
-  private addBridges(scene: Scene3dManifest) {
-    if (!scene.bridges_3d) return;
+  private addTerrainLayers(scene: Scene3dManifest) {
+    const { bridges_3d, lifts_3d } = scene;
+    const prefix = this.options.idPrefix;
+    if (bridges_3d) {
+      const options = bridgesOf(scene);
+      this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
+        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, colors: bridges_3d.colors });
+      });
+    }
+    if (lifts_3d) {
+      const options = liftsOf(scene);
+      this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds, options.tileZoom), () => {
+        return new LiftLayer({ id: `${prefix}lifts_3d`, ...options, colors: lifts_3d.colors });
+      });
+    }
+    this.leaveOutLines();
+  }
+
+  private addTerrainLayer(
+    position: Scene3dPosition | undefined,
+    { kinds, source, sourceLayer }: { kinds: string[]; source: string; sourceLayer: string },
+    what: string,
+    filter: FilterSpecification,
+    create: () => BridgeLayer | LiftLayer,
+  ) {
     const map = this.map!;
-    const { position, colors } = scene.bridges_3d;
-    const options = bridgesOf(scene);
-    if (!options.kinds.length) return;
-    if (!map.getSource(options.source)) {
-      this.warnOnce(`source-${options.source}`, `Scene3dControl: the style has no source "${options.source}", bridges left out`);
+    if (!kinds.length) return;
+    if (!map.getSource(source)) {
+      this.warnOnce(`source-${source}-${what}`, `Scene3dControl: the style has no source "${source}", ${what} left out`);
       return;
     }
-    this.bridges = new BridgeLayer({ id: `${this.options.idPrefix}bridges_3d`, ...options, colors });
-    map.addLayer(this.bridges, this.beforeFor(position, this.labelsAnchor()));
-    this.leaveOutBridges();
+    const layer = create();
+    this.terrainLayers.push({ layer, source, sourceLayer, filter });
+    map.addLayer(layer, this.beforeFor(position, this.labelsAnchor()));
   }
 
-  /** The 3D bridges replace the style's lines only over terrain: without it nothing is spanned. */
+  /** The 3D bridges and lifts replace the style's lines only over terrain: without it nothing is spanned. */
   private onTerrain = () => {
     if (!this.map || !this.styleReady()) return;
-    if (this.map.getTerrain()) this.leaveOutBridges();
-    else this.showBridgeLines();
+    if (this.map.getTerrain()) this.leaveOutLines();
+    else this.showLines();
   };
 
-  /** What the filter of a line layer gets on top while the bridges are 3D. */
-  private notInBridges() {
-    const { kinds, tileZoom } = bridgesOf(this.scene!);
-    return ["!", bridgeFilter(kinds, tileZoom)];
+  /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
+  private notIn3D(source: string, sourceLayer: string | undefined): unknown[] | undefined {
+    const filters = this.terrainLayers.filter((l) => l.source === source && l.sourceLayer === sourceLayer).map((l) => l.filter);
+    return filters.length ? ["!", filters.length > 1 ? ["any", ...filters] : filters[0]] : undefined;
   }
 
-  private leavesOutBridges(id: string): boolean {
+  private leavesOut(id: string, without: unknown[]): boolean {
     const filter = this.map!.getFilter(id) as unknown[] | undefined;
-    return filter?.[0] === "all" && JSON.stringify(filter[filter.length - 1]) === JSON.stringify(this.notInBridges());
+    return filter?.[0] === "all" && JSON.stringify(filter[filter.length - 1]) === JSON.stringify(without);
   }
 
-  /** Take the bridges drawn in 3D out of the style's line layers of the same source layer. */
-  private leaveOutBridges() {
+  /** Take what is drawn in 3D out of the style's line layers of the same source layer. */
+  private leaveOutLines() {
     const map = this.map!;
-    if (!this.bridges || !map.getTerrain()) return;
-    const { source, sourceLayer } = bridgesOf(this.scene!);
+    if (!this.terrainLayers.length || !map.getTerrain()) return;
     const building = this.building;
     this.building = true; // a new filter fires styledata
     try {
-      this.bridgeLines = [];
+      this.replacedLines = [];
       for (const layer of map.getStyle().layers) {
-        if (layer.type !== "line" || layer.source !== source || layer["source-layer"] !== sourceLayer) continue;
+        if (layer.type !== "line") continue;
+        const without = this.notIn3D(layer.source, layer["source-layer"]);
+        if (!without) continue;
         const { id } = layer;
-        if (!this.leavesOutBridges(id)) {
+        if (!this.leavesOut(id, without)) {
           const filter = map.getFilter(id) as FilterSpecification | undefined;
           if (isLegacyFilter(filter)) {
-            this.warnOnce(`filter-${id}`, `Scene3dControl: style layer "${id}" has no expression filter and keeps its bridges on the ground`);
+            this.warnOnce(`filter-${id}`, `Scene3dControl: style layer "${id}" has no expression filter and keeps its bridges and lifts on the ground`);
             continue;
           }
           const key = `filter|${id}|`;
           if (!this.adjusted.has(key)) this.adjusted.set(key, { id, kind: "filter", property: "", value: filter });
-          map.setFilter(id, ["all", ...(filter ? [filter] : []), this.notInBridges()] as unknown as FilterSpecification);
+          map.setFilter(id, ["all", ...(filter ? [filter] : []), without] as unknown as FilterSpecification);
         }
-        this.bridgeLines.push(id);
+        this.replacedLines.push({ id, without });
       }
     } finally {
       this.building = building;
     }
   }
 
-  private showBridgeLines() {
+  private showLines() {
     const map = this.map!;
     const building = this.building;
     this.building = true;
     try {
-      for (const id of this.bridgeLines) {
-        if (!map.getLayer(id) || !this.leavesOutBridges(id)) continue;
+      for (const { id, without } of this.replacedLines) {
+        if (!map.getLayer(id) || !this.leavesOut(id, without)) continue;
         const [, own, rest] = map.getFilter(id) as unknown as [string, FilterSpecification, unknown];
         map.setFilter(id, rest ? own : null);
       }
-      this.bridgeLines = [];
+      this.replacedLines = [];
     } finally {
       this.building = building;
     }
@@ -760,7 +805,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     try {
       this.removeCustom();
       if (map) {
-        if (this.bridges) this.removeLayer(this.bridges);
+        for (const { layer } of this.terrainLayers) this.removeLayer(layer);
         for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
         if (map.getSource(this.sourceId()) && this.styleReady()) map.removeSource(this.sourceId());
         if (restore && this.styleReady()) {
@@ -776,8 +821,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.native = [];
       this.copies = [];
       this.adjusted.clear();
-      this.bridges = undefined;
-      this.bridgeLines = [];
+      this.terrainLayers = [];
+      this.replacedLines = [];
       this.scene = null;
       this.sourceOk = false;
     } finally {
@@ -834,7 +879,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           }
         }
       }
-      this.leaveOutBridges(); // also of the layers split just now
+      this.leaveOutLines(); // also of the layers split just now
     } finally {
       this.building = building;
     }

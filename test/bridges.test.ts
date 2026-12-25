@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { clipLine } from "../src/bridges/BridgeLayer";
-import { buildMesh, BRIDGE_PARTS, VERTEX_FLOATS } from "../src/bridges/mesh";
+import { clipLine } from "../src/MeshLayer";
+import { buildMesh, BRIDGE_PARTS } from "../src/bridges/mesh";
+import { VERTEX_FLOATS } from "../src/mesh";
 import { buildBridges } from "../src/bridges/network";
 import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point } from "../src/bridges/types";
 
