@@ -2,7 +2,18 @@ import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { BRIDGE_PARTS, buildMesh, VERTEX_FLOATS } from "./mesh";
 import { buildBridges } from "./network";
-import { BRIDGE_COLORS, bridgeFilter, kindOf, type BridgeKind, type BridgePart, type BridgePiece, type Point } from "./types";
+import {
+  BRIDGE_COLORS,
+  bridgeFilter,
+  kindOf,
+  RAMP_WIDTH,
+  ROAD_WIDTHS,
+  type BridgeKind,
+  type BridgePart,
+  type BridgePiece,
+  type Point,
+  type Road,
+} from "./types";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -301,13 +312,29 @@ export class BridgeLayer implements CustomLayerInterface {
     const key = `${pieces.map((p) => `${p.kind}${p.open}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";")}|${heights.join()}`;
     if (key === this.key) return;
     this.key = key;
-    const mesh = buildMesh(bridges);
+    const mesh = buildMesh(bridges, this.roads(map, toLocal));
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     map.triggerRepaint();
+  }
+
+  /** What runs on the ground, for the piers to keep off. */
+  private roads(map: MaplibreMap, toLocal: (p: number[]) => Point): Road[] {
+    const { source, sourceLayer, tileZoom } = this.options;
+    const filter = [
+      "all",
+      [">=", ["zoom"], tileZoom],
+      ["!", ["in", ["get", "crossing"], ["literal", ["bridge", "tunnel"]]]],
+      ["in", ["get", "type"], ["literal", Object.keys(ROAD_WIDTHS)]],
+    ] as never;
+    return (map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[]).flatMap(({ geometry, properties }) => {
+      const lines = geometry.type === "LineString" ? [geometry.coordinates] : geometry.type === "MultiLineString" ? geometry.coordinates : [];
+      const width = properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[String(properties?.type)];
+      return lines.map((line: number[][]) => ({ points: line.map(toLocal), width }));
+    });
   }
 
   /** The bridge lines of the loaded tiles, each cut at its tile's edge: beyond it the tile repeats its neighbours. */

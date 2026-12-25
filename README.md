@@ -184,7 +184,7 @@ bridges_3d: {
 - **Heights** come from the terrain at the abutments, never from under the bridge. Pieces cut by tiles or tags are joined first, a ramp follows the deck it leaves until the two part, and a bridge of a higher `layer` passes over the ones it crosses. On flat ground a bridge rises gently towards a clearance of 5.5 m.
 - **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only).
 - The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck low, until the map has shown them once.
-- Piers do not avoid the roads under a bridge.
+- **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
 
 MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A scene that changes on its own, with the rest of the style unchanged, therefore never reaches the control that way: pass it with `setScene()` or use `setStyle` with `diff: false`.
 

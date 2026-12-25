@@ -119,5 +119,25 @@ export interface BridgePiece {
   open?: [start: boolean, end: boolean];
 }
 
+/** A road or railway on the ground, which piers keep off. */
+export interface Road {
+  points: Point[];
+  width: number;
+}
+
+/** Widths (m) of what runs on the ground, by the `type` in the tiles. Piers may stand on what is not here. */
+export const ROAD_WIDTHS: Record<string, number> = {
+  motorway: 12,
+  trunk: 11,
+  primary: 10,
+  secondary: 9,
+  tertiary: 8,
+  minor: 6,
+  service: 4,
+  railway: 5,
+};
+/** Of a link road (`ramp`) of any type. */
+export const RAMP_WIDTH = 7;
+
 /** Terrain height at a point, without exaggeration; undefined where no terrain has loaded. */
 export type Ground = (x: number, y: number) => number | undefined;

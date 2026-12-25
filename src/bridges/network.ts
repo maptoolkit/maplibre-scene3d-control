@@ -8,6 +8,8 @@ const STATION_M = 8;
 const STACK_M = 7;
 /** Bridges that share a junction only cross farther away from it than this (m). */
 const TOUCH_M = 25;
+/** Ends this close (m) lie side by side: two bridges that start there are one surface until they part. */
+const BESIDE_M = 8;
 /** A bridge climbs no steeper than this towards one it has to cross, where the junction before it can be higher. */
 const MAX_GRADE = 0.06;
 /** How little a ramp bends the bridge it joins. */
@@ -306,6 +308,11 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
     .sort((i, j) => top(bridges[i]) - top(bridges[j]) || +bridges[i].ramp - +bridges[j].ramp || bridges[j].length - bridges[i].length);
   const size = 24;
   const done = new Grid<{ bridge: Bridge; i: number; ends: [number, number] }>(size);
+  /** Whether `other` starts or ends where `s` is: at the same junction or side by side. */
+  const startsAt = (s: Station, node: number, other: { bridge: Bridge; ends: [number, number] }) => {
+    const { stations } = other.bridge;
+    return other.ends.includes(node) || [stations[0], stations[stations.length - 1]].some((e) => Math.hypot(e.x - s.x, e.y - s.y) < BESIDE_M);
+  };
   for (const index of order) {
     const bridge = bridges[index];
     const { stations } = bridge;
@@ -324,7 +331,7 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
         const t = crossing(a, b, c, d);
         if (t === undefined || b.layer <= d.layer) continue;
         // Where the two part from each other they touch, but do not cross.
-        if (nodes.some((n, end) => other.ends.includes(n) && (end ? bridge.length - b.at : a.at) < TOUCH_M)) continue;
+        if (nodes.some((n, end) => (end ? bridge.length - b.at : a.at) < TOUCH_M && startsAt(stations[end ? last : 0], n, other))) continue;
         const need = c.base + (d.base - c.base) * t + STACK_M;
         if (k - 1 > 0) least[k - 1] = Math.max(least[k - 1], need);
         if (k < last) least[k] = Math.max(least[k], need);
@@ -336,18 +343,23 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
       }
     }
 
+    const free = [...least];
+
     // Leaving another bridge, the two decks are one surface until they part.
     const follow = (from: number, step: 1 | -1): number => {
       const node = nodes[step === 1 ? 0 : 1];
+      // Off its abutment only a ramp goes along with the bridge it starts beside.
+      if (!bridge.ramp && bridge.abutment[step === 1 ? 0 : 1]) return from;
       let height = least[from];
       let k = from + step;
       for (; k > 0 && k < last; k += step) {
         const s = stations[k];
         let best: { height: number; d: number } | undefined;
-        for (const { bridge: host, i, ends: hostEnds } of done.near(s.x, s.y)) {
+        for (const other of done.near(s.x, s.y)) {
+          const { bridge: host, i } = other;
           const [c, d] = [host.stations[i - 1], host.stations[i]];
           // Another layer that does not start here too is a bridge it crosses.
-          if (d.layer !== s.layer && !hostEnds.includes(node)) continue;
+          if (d.layer !== s.layer && !startsAt(stations[step === 1 ? 0 : last], node, other)) continue;
           const hit = closest([s.x, s.y], [c.x, c.y], [d.x, d.y]);
           // Past the host's end it goes on alone.
           if ((i === 1 && hit.t === 0) || (i === host.stations.length - 1 && hit.t === 1)) continue;
@@ -355,16 +367,33 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
           if (hit.d < (bridge.width + host.width) / 2 && Math.abs(h - height) < 1.5 && (!best || hit.d < best.d)) best = { height: h, d: hit.d };
         }
         if (!best) break;
-        least[k] = height = best.height;
+        // The junction can be a little off the other deck: get there gently.
+        const reach = Math.abs(s.at - stations[k - step].at) * MAX_GRADE;
+        least[k] = height = Math.min(height + reach, Math.max(height - reach, best.height));
       }
       return k - step;
     };
-    const from = bridge.abutment[0] ? 0 : follow(0, 1);
-    const to = bridge.abutment[1] ? last : Math.max(from, follow(last, -1));
-    const between = tightOver(
-      stations.slice(from, to + 1).map((s) => s.at),
-      least.slice(from, to + 1),
-    );
+    let from = follow(0, 1);
+    let to = Math.max(from, follow(last, -1));
+    // What the ground and the crossings ask for, without the decks it follows.
+    const string = () =>
+      tightOver(
+        stations.slice(from, to + 1).map((s) => s.at),
+        stations.slice(from, to + 1).map((_, k) => (k === 0 || from + k === to ? least : free)[from + k]),
+      );
+    const grade = (heights: number[], k: number) => Math.abs(heights[k] - heights[k - 1]) / Math.max(1, stations[from + k].at - stations[from + k - 1].at);
+    // Following the other deck for long can leave too little length to climb: part from it earlier then.
+    // One that is steep whatever it does stays on the deck.
+    const direct = Math.abs(heights[nodes[1]] - heights[nodes[0]]) / Math.max(1, bridge.length);
+    const limit = direct > MAX_GRADE ? Infinity : MAX_GRADE;
+    let between = string();
+    while (between.length > 1) {
+      const [steepStart, steepEnd] = [from > 0 && grade(between, 1) > limit, to < last && grade(between, between.length - 1) > limit];
+      if (!steepStart && !steepEnd) break;
+      if (steepStart) from--;
+      if (steepEnd) to++;
+      between = string();
+    }
     stations.forEach((s, k) => (s.base = k > from && k < to ? between[k - from] : least[k]));
 
     // On flat ground the terrain shows nothing to cross: rise towards the clearance, as far as the slope allows.

@@ -197,6 +197,28 @@ describe("buildBridges", () => {
     expect(middle(upper).base - middle(lower).base).toBeGreaterThan(6);
   });
 
+  it("lets a ramp part early from the bridge it follows rather than drop steeply at its end", () => {
+    const ramp = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [600, 0],
+        ]),
+        piece(
+          [
+            [100, 0],
+            [340, 7],
+            [400, 40],
+          ],
+          { ramp: true },
+        ),
+      ],
+      (x, y) => (y > 30 ? 90 : x <= 0 || x >= 600 ? 100 : 60),
+    ).find((b) => b.ramp)!;
+    for (const [i, s] of ramp.stations.entries())
+      if (i) expect(Math.abs(s.base - ramp.stations[i - 1].base) / (s.at - ramp.stations[i - 1].at)).toBeLessThan(0.065);
+  });
+
   it("takes a remembered height where a line is cut, and tells when it had to guess", () => {
     const cut = [
       piece(
@@ -283,6 +305,31 @@ describe("buildMesh", () => {
       ),
     );
     expect(Math.min(...all.map((v) => v.z))).toBeLessThan(45);
+  });
+
+  it("keeps the piers off a road under the bridge", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+      ],
+      valley,
+    );
+    /** Where along the bridge something stands on the ground between its abutments. */
+    const feet = (mesh: Float32Array) => vertices(mesh).flatMap((v) => (v.offset < -3.5 && v.x > 20 && v.x < 380 ? [v.x] : []));
+    const middle = feet(buildMesh(bridges)).reduce((best, x) => (Math.abs(x - 200) < Math.abs(best - 200) ? x : best));
+    const road = {
+      points: [
+        [middle, -100],
+        [middle, 100],
+      ] as Point[],
+      width: 12,
+    };
+    const moved = feet(buildMesh(bridges, [road]));
+    expect(moved.length).toBe(feet(buildMesh(bridges)).length);
+    for (const x of moved) expect(Math.abs(x - middle)).toBeGreaterThan(6);
   });
 
   it("leaves out the parapets between two tracks side by side", () => {
