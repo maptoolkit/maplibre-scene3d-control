@@ -219,6 +219,39 @@ describe("buildBridges", () => {
       if (i) expect(Math.abs(s.base - ramp.stations[i - 1].base) / (s.at - ramp.stations[i - 1].at)).toBeLessThan(0.065);
   });
 
+  it("hangs a bridge that runs along under another one below its deck", () => {
+    const line = (y: number): Point[] => [
+      [0, y],
+      [400, y],
+    ];
+    const bridges = buildBridges([piece(line(0), { kind: "light_rail", layer: 1 }), piece(line(1), { kind: "motorway", layer: 2 })], valley);
+    const [metro, road] = (["light_rail", "motorway"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
+    road.stations.forEach((s, i) => expect(s.base - metro.stations[i].base).toBeCloseTo(6));
+  });
+
+  it("does not join a track and a road that end side by side", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [200, 0],
+        ]),
+        piece(
+          [
+            [200, 1],
+            [400, 1],
+          ],
+          { kind: "railway" },
+        ),
+      ],
+      valley,
+    );
+    expect(bridges.map((b) => b.abutment)).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+  });
+
   it("takes a remembered height where a line is cut, and tells when it had to guess", () => {
     const cut = [
       piece(
