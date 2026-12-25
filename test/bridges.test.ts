@@ -1,0 +1,363 @@
+import { describe, expect, it } from "vitest";
+import { clipLine } from "../src/bridges/BridgeLayer";
+import { buildMesh, BRIDGE_PARTS, VERTEX_FLOATS } from "../src/bridges/mesh";
+import { buildBridges } from "../src/bridges/network";
+import type { BridgePiece, Point } from "../src/bridges/types";
+
+/** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
+const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
+const piece = (points: Point[], extra: Partial<BridgePiece> = {}): BridgePiece => ({ points, kind: "motorway", ...extra });
+
+/** The vertices of a mesh as objects. */
+function vertices(mesh: Float32Array) {
+  return Array.from({ length: mesh.length / VERTEX_FLOATS }, (_, i) => {
+    const [x, y, base, offset, nx, ny, nz, part] = mesh.subarray(i * VERTEX_FLOATS, (i + 1) * VERTEX_FLOATS);
+    return { x, y, base, offset, z: base + offset, n: [nx, ny, nz], part: BRIDGE_PARTS[part] };
+  });
+}
+
+describe("buildBridges", () => {
+  it("spans the terrain between its two ends", () => {
+    const [bridge, ...more] = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+      ],
+      valley,
+    );
+    expect(more).toEqual([]);
+    expect(bridge.abutment).toEqual([true, true]);
+    for (const s of bridge.stations) expect(s.base).toBeCloseTo(100);
+    expect(Math.min(...bridge.stations.map((s) => s.ground))).toBeCloseTo(40, 0);
+  });
+
+  it("joins pieces cut by tiles and tags, whatever their direction, without coming down between them", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [150, 0],
+        ]),
+        piece([
+          [300.6, 0],
+          [150.4, 0.3],
+        ]),
+        piece([
+          [300, 0],
+          [400, 0],
+        ]),
+      ],
+      valley,
+    );
+    expect(bridges).toHaveLength(1);
+    expect(bridges[0].length).toBeCloseTo(400, 0);
+    for (const s of bridges[0].stations) expect(s.base).toBeCloseTo(100);
+  });
+
+  it("holds a ramp at the height of the bridge it leaves", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+        piece(
+          [
+            [200, 0],
+            [300, 60],
+            [400, 100],
+          ],
+          { ramp: true },
+        ),
+      ],
+      valley,
+    );
+    expect(bridges).toHaveLength(3);
+    const ramp = bridges.find((b) => b.ramp)!;
+    expect(ramp.abutment).toEqual([false, true]);
+    expect(ramp.stations[0].base).toBeCloseTo(100);
+  });
+
+  it("stays level towards an end that has not loaded", () => {
+    const [bridge] = buildBridges(
+      [
+        piece(
+          [
+            [0, 0],
+            [200, 0],
+          ],
+          { open: [false, true] },
+        ),
+      ],
+      valley,
+    );
+    expect(bridge.abutment).toEqual([true, false]);
+    expect(bridge.stations[bridge.stations.length - 1].base).toBeCloseTo(100);
+  });
+
+  it("goes over a hill between its ends instead of through it", () => {
+    const hill = (x: number) => (Math.abs(x - 50) < 20 ? 10 : 0);
+    const [bridge] = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [100, 0],
+        ]),
+      ],
+      hill,
+    );
+    for (const s of bridge.stations.slice(1, -1)) expect(s.base).toBeGreaterThan(s.ground);
+  });
+
+  it("rises over flat ground no steeper than its grade", () => {
+    const [bridge] = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [100, 0],
+        ]),
+      ],
+      () => 0,
+    );
+    const { stations } = bridge;
+    expect(Math.max(...stations.map((s) => s.camber))).toBeGreaterThan(1);
+    for (let i = 1; i < stations.length; i++)
+      expect(Math.abs(stations[i].camber - stations[i - 1].camber) / (stations[i].at - stations[i - 1].at)).toBeLessThan(0.041);
+  });
+
+  it("does not let a ramp down to the ground bend the bridge it leaves", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+        piece(
+          [
+            [200, 0],
+            [260, 40],
+            [300, 150],
+          ],
+          { ramp: true },
+        ),
+      ],
+      (x, y) => (y > 100 ? 40 : valley(x)),
+    );
+    for (const b of bridges.filter((b) => !b.ramp)) for (const s of b.stations) expect(s.base).toBeCloseTo(100, 0);
+  });
+
+  it("keeps a ramp on the surface of the bridge until the decks part", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+        piece(
+          [
+            [100, 0],
+            [200, 8],
+            [300, 80],
+          ],
+          { ramp: true },
+        ),
+      ],
+      (x, y) => (y > 60 ? 45 : valley(x)),
+    );
+    const ramp = bridges.find((b) => b.ramp)!;
+    for (const s of ramp.stations.filter((s) => s.y < 8)) expect(s.base).toBeCloseTo(100, 0);
+    expect(ramp.stations[ramp.stations.length - 1].base).toBeCloseTo(45);
+  });
+
+  it("puts a bridge of a higher layer over the one it crosses", () => {
+    const flat = () => 0;
+    const bridges = buildBridges(
+      [
+        piece(
+          [
+            [0, 0],
+            [200, 0],
+          ],
+          { layer: 1 },
+        ),
+        piece(
+          [
+            [100, -150],
+            [100, 150],
+          ],
+          { layer: 2 },
+        ),
+      ],
+      flat,
+    );
+    const [lower, upper] = [bridges.find((b) => b.length < 250)!, bridges.find((b) => b.length > 250)!];
+    const middle = (b: typeof lower) => b.stations.reduce((best, s) => (Math.hypot(s.x - 100, s.y) < Math.hypot(best.x - 100, best.y) ? s : best));
+    expect(middle(upper).base - middle(lower).base).toBeGreaterThan(6);
+  });
+
+  it("takes a remembered height where a line is cut, and tells when it had to guess", () => {
+    const cut = [
+      piece(
+        [
+          [0, 0],
+          [200, 0],
+        ],
+        { open: [false, true] },
+      ),
+    ];
+    expect(buildBridges(cut, valley)[0].settled).toBe(false);
+    const [bridge] = buildBridges(cut, valley, () => 110);
+    expect(bridge.settled).toBe(true);
+    expect(bridge.stations[bridge.stations.length - 1].base).toBeCloseTo(110);
+  });
+
+  it("copes with terrain that has not loaded", () => {
+    const [bridge] = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [200, 0],
+        ]),
+      ],
+      (x) => (x < 100 ? 50 : undefined),
+    );
+    for (const s of bridge.stations) expect(s.base).toBeGreaterThanOrEqual(50);
+    expect(bridge.settled).toBe(false);
+    expect(
+      buildBridges(
+        [
+          piece([
+            [0, 0],
+            [200, 0],
+          ]),
+        ],
+        () => undefined,
+      )[0].stations.every((s) => Number.isFinite(s.base) && Number.isFinite(s.ground)),
+    ).toBe(true);
+  });
+});
+
+describe("buildMesh", () => {
+  it("gives finite vertices with unit normals and the deck facing up", () => {
+    for (const kind of ["motorway", "railway"] as const) {
+      const all = vertices(
+        buildMesh(
+          buildBridges(
+            [
+              piece(
+                [
+                  [0, 0],
+                  [200, 30],
+                  [400, 0],
+                ],
+                { kind },
+              ),
+            ],
+            valley,
+          ),
+        ),
+      );
+      expect(all.length).toBeGreaterThan(0);
+      for (const v of all) {
+        expect(Number.isFinite(v.z)).toBe(true);
+        expect(Math.hypot(...v.n)).toBeCloseTo(1, 3);
+      }
+      for (const v of all.filter((v) => v.part === (kind === "motorway" ? "motorway" : "ballast"))) expect(v.n[2]).toBeGreaterThan(0.9);
+    }
+  });
+
+  it("puts piers on the ground of the valley", () => {
+    const all = vertices(
+      buildMesh(
+        buildBridges(
+          [
+            piece([
+              [0, 0],
+              [400, 0],
+            ]),
+          ],
+          valley,
+        ),
+      ),
+    );
+    expect(Math.min(...all.map((v) => v.z))).toBeLessThan(45);
+  });
+
+  it("leaves out the parapets between two tracks side by side", () => {
+    const track = (y: number) =>
+      piece(
+        [
+          [0, y],
+          [400, y],
+        ],
+        { kind: "railway" },
+      );
+    const tops = (pieces: BridgePiece[]) => vertices(buildMesh(buildBridges(pieces, valley))).filter((v) => v.offset > 0.7);
+    const sides = new Set(tops([track(0), track(4)]).map((v) => Math.round(v.y)));
+    expect(sides).toEqual(new Set([-3, 7]));
+    expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
+  });
+});
+
+describe("clipLine", () => {
+  it("cuts a line at the box and tells the cut ends", () => {
+    expect(
+      clipLine(
+        [
+          [-5, 5],
+          [5, 5],
+          [15, 5],
+        ],
+        [0, 0, 10, 10],
+      ),
+    ).toEqual([
+      {
+        points: [
+          [0, 5],
+          [5, 5],
+          [10, 5],
+        ],
+        cut: [true, true],
+      },
+    ]);
+    expect(
+      clipLine(
+        [
+          [1, 1],
+          [2, 2],
+        ],
+        [0, 0, 10, 10],
+      ),
+    ).toEqual([
+      {
+        points: [
+          [1, 1],
+          [2, 2],
+        ],
+        cut: [false, false],
+      },
+    ]);
+    expect(
+      clipLine(
+        [
+          [1, 1],
+          [1, 20],
+          [5, 20],
+          [5, 1],
+        ],
+        [0, 0, 10, 10],
+      ),
+    ).toHaveLength(2);
+    expect(
+      clipLine(
+        [
+          [20, 1],
+          [20, 5],
+        ],
+        [0, 0, 10, 10],
+      ),
+    ).toEqual([]);
+  });
+});
