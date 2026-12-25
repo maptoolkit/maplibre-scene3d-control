@@ -462,6 +462,18 @@ describe("approaches", () => {
     expect(build({ ...before, family: "track" }).approach).toEqual([0, 0]);
   });
 
+  it("goes on over the edge of a tile right behind the bridge", () => {
+    const scrap = road([
+      [0, 0],
+      [-1, 0],
+    ]);
+    const rest = road([
+      [-1, 0],
+      [-200, 0],
+    ]);
+    expect(build(scrap, rest).approach[0]).toBeCloseTo(32);
+  });
+
   it("stops at a fork and before a road that crosses", () => {
     const fork = [
       road([
