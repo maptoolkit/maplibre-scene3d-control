@@ -1,0 +1,143 @@
+import type { FilterSpecification } from "maplibre-gl";
+
+/** The parts of a bridge that carry a colour of their own. */
+export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail";
+
+/** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
+export type BridgeConstruction = "girder" | "viaduct";
+
+/** What a kind of bridge looks like. Lengths in metres. Heights are fixed offsets; the terrain decides the rest. */
+export interface BridgeProfile {
+  construction: BridgeConstruction;
+  /** Width of the deck between its outer edges. */
+  width: number;
+  /** A one-lane link road (`ramp`), where it differs. */
+  ramp?: { width: number; surface: BridgePart };
+  surface: BridgePart;
+  /** Parapet along both edges: height above the deck and thickness. */
+  parapet: { height: number; width: number };
+  /** Two rails on the deck, this far apart. */
+  gauge?: number;
+  /** The span between two piers grows with the height above the ground, within these limits. */
+  span: { min: number; max: number; perHeight: number };
+  /** Up to this length a bridge gets by without piers. */
+  freeSpan: number;
+  /** Steepest slope a bridge on flat ground may take to rise above what it crosses. */
+  grade: number;
+  /** Height above the ground a bridge aims for where the terrain does not show what it crosses. */
+  clearance: number;
+}
+
+const RAIL = {
+  width: 6,
+  surface: "ballast",
+  parapet: { height: 0.6, width: 0.4 },
+  gauge: 1.5,
+  span: { min: 20, max: 45, perHeight: 1.2 },
+  freeSpan: 25,
+  grade: 0.015,
+  clearance: 5.5,
+} as const;
+
+/** The profile per kind of bridge. New kinds go here and into {@link BRIDGE_TYPES}, most important first. */
+export const BRIDGE_PROFILES = {
+  motorway: {
+    construction: "girder",
+    width: 12,
+    ramp: { width: 7, surface: "ramp" },
+    surface: "motorway",
+    parapet: { height: 1, width: 0.4 },
+    span: { min: 30, max: 120, perHeight: 1.6 },
+    freeSpan: 45,
+    grade: 0.04,
+    clearance: 5.5,
+  },
+  railway: { ...RAIL, construction: "viaduct" },
+  // Elevated city railways stand on girders, however high.
+  light_rail: { ...RAIL, construction: "girder" },
+} as const satisfies Record<string, BridgeProfile>;
+
+export type BridgeKind = keyof typeof BRIDGE_PROFILES;
+
+/** The `type` and, where it takes one, the `subtype`s of a kind in the source layer `road`. */
+const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = {
+  motorway: { type: "motorway" },
+  // Trams mostly share the bridge of a road and wait for that one.
+  railway: { type: "railway", subtypes: ["rail", "narrow_gauge", "preserved"] },
+  light_rail: { type: "railway", subtypes: ["light_rail", "subway"] },
+};
+
+/** The kind of a bridge in the tiles, if it is one of `kinds`. */
+export function kindOf(properties: Record<string, unknown> | null, kinds: readonly BridgeKind[]): BridgeKind | undefined {
+  return kinds.find((k) => {
+    const { type, subtypes } = BRIDGE_TYPES[k];
+    return properties?.type === type && (!subtypes || subtypes.includes(String(properties.subtype)));
+  });
+}
+
+/**
+ * The bridges of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. A
+ * bridge under a landmark (`landmark` = 1, as on the labels) is left to the landmark.
+ */
+export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): FilterSpecification {
+  return [
+    "all",
+    [">=", ["zoom"], tileZoom],
+    ["==", ["get", "crossing"], "bridge"],
+    ["!=", ["get", "landmark"], 1],
+    [
+      "any",
+      ...kinds.map((k) => {
+        const { type, subtypes } = BRIDGE_TYPES[k];
+        const isType = ["==", ["get", "type"], type];
+        return subtypes ? ["all", isType, ["in", ["get", "subtype"], ["literal", subtypes]]] : isType;
+      }),
+    ],
+  ] as unknown as FilterSpecification;
+}
+
+/** `bridges_3d.colors`: CSS colours, the defaults match the Summer style and the landmarks' palette. */
+export const BRIDGE_COLORS: Record<BridgePart, string> = {
+  structure: "#f0efeb",
+  motorway: "hsl(225, 35%, 65%)",
+  ramp: "hsl(225, 30%, 100%)",
+  ballast: "#d1ccc2",
+  rail: "hsl(45, 35%, 50%)",
+};
+
+/** Metres in a local plane, x to the east, y to the north. */
+export type Point = [x: number, y: number];
+
+/** A bridge line as one tile holds it. */
+export interface BridgePiece {
+  points: Point[];
+  kind: BridgeKind;
+  ramp?: boolean;
+  /** The OSM `layer`: which of two crossing bridges is on top. */
+  layer?: number;
+  /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
+  open?: [start: boolean, end: boolean];
+}
+
+/** A road or railway on the ground, which piers keep off. */
+export interface Road {
+  points: Point[];
+  width: number;
+}
+
+/** Widths (m) of what runs on the ground, by the `type` in the tiles. Piers may stand on what is not here. */
+export const ROAD_WIDTHS: Record<string, number> = {
+  motorway: 12,
+  trunk: 11,
+  primary: 10,
+  secondary: 9,
+  tertiary: 8,
+  minor: 6,
+  service: 4,
+  railway: 5,
+};
+/** Of a link road (`ramp`) of any type. */
+export const RAMP_WIDTH = 7;
+
+/** Terrain height at a point, without exaggeration; undefined where no terrain has loaded. */
+export type Ground = (x: number, y: number) => number | undefined;

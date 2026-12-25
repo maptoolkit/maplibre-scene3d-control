@@ -105,6 +105,7 @@ All values are plain MapLibre or maplibre-3d-layers options. Maptoolkit styles g
   building_extruded: { filter, paint, layout },    // fill-extrusion on the source layer buildings2d
   building_3d: { paint, extrusion, style_layers },   // Fill3DLayer on the source layer buildings3d
   landmarks_3d: { position, filter, paint, style_layers }, // the landmarks in buildings3d, a Fill3DLayer of their own
+  bridges_3d: { types: ["motorway", "railway"] },  // generic 3D bridges over terrain, drawn by the control itself
   models: { tree_1: "https://static.maptoolkit.net/3d/models/…/Tree.gltf" },
   gltf: [{ id, models: ["tree_1"], source: "mtk", "source-layer": "natural", filter, minzoom, layout, paint, lighting }],
 }
@@ -163,6 +164,27 @@ building_3d: {
 ```
 
 Both filters see the zoom of the tile, not of the map. Don't stop `building_extruded` with `maxzoom` instead: that is the map zoom, and a pitched view at zoom 15+ still loads z13/z14 tiles in the distance, which then get no buildings from either layer. The extruded faces carry `type: "roof" | "wall"`, so a `fill-3d-color` keyed on `type` colours them like the 3D buildings.
+
+### Bridges (`bridges_3d`)
+
+With terrain on, the map drapes a bridge over the ground like any road. `bridges_3d` draws the bridges of the style's roads and railways as generic 3D bridges that span the terrain instead. They are a fallback for the many bridges without a model of their own and follow no real one; a bridge with `landmark: 1` in the tiles is left to its landmark.
+
+```js
+bridges_3d: {
+  position: "below-labels",      // as for the other parts
+  source: "mtk",                 // the default; a vector source of the style
+  "source-layer": "road",        // the default
+  types: ["motorway", "railway", "light_rail"], // the default: all kinds the control knows
+  tile_zoom: 14,                 // the default: bridges in coarser tiles (the distance) stay lines
+  colors: { structure: "#f0efeb", motorway: "hsl(225, 35%, 65%)", ramp: "#ffffff", ballast: "#d1ccc2", rail: "hsl(45, 35%, 50%)" },
+}
+```
+
+- **Kinds**, by `type` / `subtype` of the features with `crossing: "bridge"`: `motorway` (box girder on piers, ramps narrower), `railway` (ballast trough with rails; a round-arched viaduct from 10 m above the ground on), `light_rail` (light rail and subway, always on girders). Other roads and paths stay lines on the ground for now; a new kind is a profile in `src/bridges/types.ts`.
+- **Heights** come from the terrain at the abutments, never from under the bridge. Pieces cut by tiles or tags are joined first, a ramp follows the deck it leaves until the two part, and a bridge of a higher `layer` passes over the ones it crosses. A bridge that runs along under one of a higher `layer`, such as a metro under a road, is its lower deck. On flat ground a bridge rises gently towards a clearance of 5.5 m.
+- **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only).
+- The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck low, until the map has shown them once.
+- **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
 
 MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A scene that changes on its own, with the rest of the style unchanged, therefore never reaches the control that way: pass it with `setScene()` or use `setStyle` with `diff: false`.
 

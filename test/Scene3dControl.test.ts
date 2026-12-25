@@ -717,4 +717,52 @@ describe("Scene3dControl", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported scene version 2"));
     warn.mockRestore();
   });
+
+  describe("bridges_3d", () => {
+    const SCENE_WITH_BRIDGES: Scene3dManifest = { version: 1, source: "https://example.com/buildings.json", bridges_3d: {} };
+    const own = ["==", ["get", "type"], "motorway"];
+    const setup = (scene = SCENE_WITH_BRIDGES) => {
+      const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: scene } });
+      map.addLayer({ id: "motorway", type: "line", source: "mtk", "source-layer": "road", filter: own }, "road_label");
+      map.addLayer({ id: "river", type: "line", source: "mtk", "source-layer": "water" }, "road_label");
+      const control = new Scene3dControl({ library: () => new Promise(() => {}) });
+      control.onAdd(map as unknown as MaplibreMap);
+      return { map, control };
+    };
+    const filterOf = (map: ReturnType<typeof createMap>, id: string) => map.getLayer(id)?.filter as unknown[] | undefined;
+
+    it("adds the bridges below the labels", () => {
+      const { map } = setup();
+      const ids = map.ids();
+      expect(ids.indexOf("scene3d-bridges_3d")).toBe(ids.indexOf("road_label") - 1);
+    });
+
+    it("takes the bridges out of the road lines only while the map has terrain", () => {
+      const { map } = setup();
+      expect(filterOf(map, "motorway")).toEqual(own);
+      map.setTerrain({ source: "dem" });
+      expect(filterOf(map, "motorway")?.[1]).toEqual(own);
+      expect(JSON.stringify(filterOf(map, "motorway")?.[2])).toContain('["get","crossing"],"bridge"');
+      expect(filterOf(map, "river")).toBeUndefined();
+      map.setTerrain({ source: "dem", exaggeration: 2 });
+      expect(filterOf(map, "motorway")).toHaveLength(3);
+      map.setTerrain(null);
+      expect(filterOf(map, "motorway")).toEqual(own);
+    });
+
+    it("puts the road lines back when the scene goes", () => {
+      const { map, control } = setup();
+      map.setTerrain({ source: "dem" });
+      control.setEnabled(false);
+      expect(filterOf(map, "motorway")).toEqual(own);
+      expect(map.ids()).not.toContain("scene3d-bridges_3d");
+    });
+
+    it("leaves a scene without the entry alone", () => {
+      const { map } = setup({ version: 1, source: "https://example.com/buildings.json" });
+      map.setTerrain({ source: "dem" });
+      expect(filterOf(map, "motorway")).toEqual(own);
+      expect(map.ids()).not.toContain("scene3d-bridges_3d");
+    });
+  });
 });
