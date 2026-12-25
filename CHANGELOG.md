@@ -1,5 +1,12 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.11.0
+
+### Minor Changes
+
+- e266774: `lifts_3d` in the scene: with terrain on, the control draws the style's aerial lifts as ropes on generic pylons, with cabins or chairs by the kind of lift, instead of lines on the ground. Scenes without the entry stay as they are.
+- 6dd390d: `bridges_3d` in the scene: with terrain on, the control draws the bridges of railways, trams, roads and paths as generic 3D bridges that span the terrain, with piers, arches, parapets and ramps, instead of the style's lines on the ground. It builds them from the tiles the style has loaded; scenes without the entry stay as they are.
+
 ## 0.10.2
 
 ### Patch Changes
