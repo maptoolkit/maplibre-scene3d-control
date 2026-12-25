@@ -758,6 +758,18 @@ describe("Scene3dControl", () => {
       expect(map.ids()).not.toContain("scene3d-bridges_3d");
     });
 
+    it("takes bridges and lifts out of the same lines", () => {
+      const { map, control } = setup({ ...SCENE_WITH_BRIDGES, lifts_3d: { types: ["gondola"] } });
+      expect(map.ids()).toContain("scene3d-lifts_3d");
+      map.setTerrain({ source: "dem" });
+      const without = JSON.stringify(filterOf(map, "motorway")?.[2]);
+      expect(without).toContain('"bridge"');
+      expect(without).toContain('["gondola"]');
+      control.setEnabled(false);
+      expect(filterOf(map, "motorway")).toEqual(own);
+      expect(map.ids()).not.toContain("scene3d-lifts_3d");
+    });
+
     it("leaves a scene without the entry alone", () => {
       const { map } = setup({ version: 1, source: "https://example.com/buildings.json" });
       map.setTerrain({ source: "dem" });

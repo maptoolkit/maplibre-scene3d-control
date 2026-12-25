@@ -44,6 +44,7 @@
       const scene = await (await fetch("./scene.json")).json();
       // Generic 3D bridges while the terrain is on (the button below), e.g. #15.5/47.198/11.4005/20/65 (Brenner motorway).
       scene.bridges_3d = {};
+      scene.lifts_3d = {};
       const control = new Scene3dControl({ apiKey: "iib", button: true, scene });
       control.on("scene.change", (ev) => console.log("scene.change", ev.scene));
       map.addControl(control);

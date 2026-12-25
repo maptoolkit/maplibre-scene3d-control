@@ -186,6 +186,25 @@ bridges_3d: {
 - The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck low, until the map has shown them once.
 - **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
 
+### Aerial lifts (`lifts_3d`)
+
+With terrain on, `lifts_3d` draws the style's aerial lifts as ropes that span the terrain, on pylons and with what hangs on them, instead of lines on the ground. It works like `bridges_3d` and only reads the tiles the map has loaded.
+
+```js
+lifts_3d: {
+  position: "below-labels",      // as for the other parts
+  source: "mtk",                 // the default; a vector source of the style
+  "source-layer": "road",        // the default
+  types: ["cable_car", "gondola", "mixed_lift", "chair_lift", "goods"], // the default
+  tile_zoom: 14,                 // the default: lifts in coarser tiles stay lines
+  colors: { pylon: "hsl(225, 5%, 62%)", rope: "hsl(225, 5%, 45%)", cabin: "hsl(5, 50%, 58%)", chair: "hsl(225, 10%, 38%)" },
+}
+```
+
+- **Kinds**, by the `subtype` of the features with `type: "aerialway"`: `cable_car` (lattice towers far apart, two large cabins), `gondola`, `mixed_lift` (cabins and chairs), `chair_lift` and `goods` (one rope, a crate). The drag lifts `drag_lift`, `t-bar`, `platter` and `j-bar` are only built when `types` names them: the styles show them with the pistes.
+- **Pylons are generic.** The tiles have no positions for them, so they stand where the terrain asks for them: as far apart as the kind allows while the ropes clear the ground, never in water. They do not look at roads and buildings.
+- A lift keeps its pylons when only a part of it is loaded any more. Below zoom 17 ropes, pylons and cabins are drawn thicker than they are built, so that a lift can still be made out.
+
 MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A scene that changes on its own, with the rest of the style unchanged, therefore never reaches the control that way: pass it with `setScene()` or use `setStyle` with `diff: false`.
 
 ## Requirements
