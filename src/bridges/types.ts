@@ -6,6 +6,9 @@ export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail" 
 /** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
 
+/** How a stretch too long for piers is crossed: arches above the deck, or a deck held by cables from two pylons. */
+export type LongSpanForm = "arch" | "stayed" | "suspension";
+
 /** What a kind of bridge looks like. Lengths in metres. Heights are fixed offsets; the terrain decides the rest. */
 export interface BridgeProfile {
   construction: BridgeConstruction;
@@ -24,8 +27,10 @@ export interface BridgeProfile {
   span: { min: number; max: number; perHeight: number };
   /** Thickness of the girder at most; a long span has a thicker one. */
   depth?: number;
-  /** Higher above the ground than this it hangs between its ends, without piers. */
+  /** Higher above the ground than this it hangs on cables between its ends, without piers. */
   hangsFrom?: number;
+  /** The forms for a stretch over water at least `from` metres wide, by width. */
+  longSpans?: readonly { from: number; form: LongSpanForm }[];
   /** Up to this length a bridge gets by without piers. */
   freeSpan: number;
   /** Steepest slope a bridge on flat ground may take to rise above what it crosses. */
@@ -41,14 +46,22 @@ const RAIL = {
   gauge: 1.5,
   span: { min: 20, max: 45, perHeight: 1.2 },
   freeSpan: 25,
+  longSpans: [{ from: 150, form: "arch" }],
   grade: 0.015,
   clearance: 5.5,
 } as const;
+
+const ROAD_SPANS = [
+  { from: 150, form: "arch" },
+  { from: 250, form: "stayed" },
+  { from: 700, form: "suspension" },
+] as const;
 
 const ROAD = {
   construction: "girder",
   span: { min: 20, max: 80, perHeight: 1.6 },
   freeSpan: 35,
+  longSpans: ROAD_SPANS,
   grade: 0.05,
   clearance: 5,
 } as const;
@@ -63,6 +76,7 @@ export const BRIDGE_PROFILES = {
     parapet: { height: 1, width: 0.4 },
     span: { min: 30, max: 120, perHeight: 1.6 },
     freeSpan: 45,
+    longSpans: ROAD_SPANS,
     grade: 0.04,
     clearance: 5.5,
   },
@@ -87,6 +101,7 @@ export const BRIDGE_PROFILES = {
     freeSpan: 25,
     depth: 0.9,
     hangsFrom: 30,
+    longSpans: [{ from: 100, form: "suspension" }],
     grade: 0.06,
     clearance: 4.5,
   },

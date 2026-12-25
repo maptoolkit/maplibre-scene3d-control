@@ -69,7 +69,7 @@ interface Edge {
 }
 
 /** Roads, tracks and paths join only their own, even where they end side by side. */
-const familyOf = (kind: BridgeKind) => ({ ballast: "track", path: "path" })[BRIDGE_PROFILES[kind].surface as string] ?? "road";
+export const familyOf = (kind: BridgeKind) => ({ ballast: "track", path: "path" })[BRIDGE_PROFILES[kind].surface as string] ?? "road";
 
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const lengthOf = (points: Point[]) => points.reduce((sum, p, i) => (i ? sum + distance(points[i - 1], p) : 0), 0);

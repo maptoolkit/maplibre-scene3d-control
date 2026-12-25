@@ -1,4 +1,5 @@
 import { closest, Grid, type Bridge } from "./network";
+import type { Span } from "./spans";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
 /** The parts in the order of their index in the vertices. */
@@ -26,6 +27,11 @@ const PIER_GAP = 0.5;
 const PIER_STEP = 2;
 /** Below this height above the ground a pier would not show. */
 const PIER_MIN_HEIGHT = 2;
+
+/** Distance (m) between the hangers of an arch or a suspension bridge, and between stay cables at most. */
+const HANGERS_M = 14;
+/** Room (m) that beams across the deck leave above it. */
+const HEADROOM = 7;
 
 /** A vertex before it has a normal: `z` in two parts, see VERTEX_FLOATS. */
 type Vertex = [x: number, y: number, base: number, offset: number];
@@ -202,6 +208,114 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
   }
 }
 
+/** A square bar from `p` to `q`, `a` and `b` being half its thickness in two directions. */
+function bar(mesh: MeshBuilder, p: Vertex, q: Vertex, a: Vec, b: Vec, part: BridgePart = "structure") {
+  const corner = (v: Vertex, i: number, j: number): Vertex => [v[0] + a[0] * i + b[0] * j, v[1] + a[1] * i + b[1] * j, v[2], v[3] + a[2] * i + b[2] * j];
+  for (const s of [1, -1]) {
+    mesh.quad(corner(p, s, -1), corner(q, s, -1), corner(q, s, 1), corner(p, s, 1), [a[0] * s, a[1] * s, a[2] * s], part);
+    mesh.quad(corner(p, -1, s), corner(q, -1, s), corner(q, 1, s), corner(p, 1, s), [b[0] * s, b[1] * s, b[2] * s], part);
+  }
+}
+
+/** The arches, or the pylons and cables, of a long span, as far as the bridge is loaded. */
+function addSpan(mesh: MeshBuilder, bridge: Bridge, at: (s: number) => Frame, span: Span, depth: number) {
+  const { form, from, to, bays, planes, reach } = span;
+  const isLoaded = (s: number) => s >= -1 && s <= bridge.length + 1;
+  const across = (f: Frame, half: number): Vec => [-f.dir[1] * half, f.dir[0] * half, 0];
+  const along = (f: Frame, half: number): Vec => [f.dir[0] * half, f.dir[1] * half, 0];
+  const up = (half: number): Vec => [0, 0, half];
+  const small = BRIDGE_PROFILES[bridge.kind].surface === "path";
+  const sides = [planes[0], planes[1] === undefined ? undefined : -planes[1]].filter((s) => s !== undefined);
+  /** A beam across the group of decks, the part of it over this one. */
+  const beam = (f: Frame, offset: number, half: number) => bar(mesh, beside(f, -reach[1], offset), beside(f, reach[0], offset), along(f, half), up(half));
+
+  if (form === "arch" || form === "deck-arch") {
+    const above = form === "arch";
+    const width = (to - from) / bays;
+    const rise = above ? width / 6 : span.rise;
+    const crown = above ? 0 : -depth - 0.8 - rise;
+    const thick = Math.max(0.5, width / 160);
+    const steps = Math.max(8, 2 * Math.round(width / HANGERS_M / 2));
+    const ribs = above ? sides.map((s) => s + Math.sign(s) * thick) : [bridge.width * 0.3, -bridge.width * 0.3];
+    for (let bay = 0; bay < bays; bay++) {
+      const curve = (k: number) => ({ s: from + (bay + k / steps) * width, o: crown + (4 * rise * k * (steps - k)) / steps ** 2 });
+      for (let k = 0; k < steps; k++) {
+        const [p, q] = [curve(k), curve(k + 1)];
+        if (!isLoaded(p.s) || !isLoaded(q.s)) continue;
+        const [a, b] = [at(p.s), at(q.s)];
+        for (const side of ribs) {
+          bar(mesh, beside(a, side, p.o), beside(b, side, q.o), across(a, thick), up(thick * 1.2));
+          if (!k) continue;
+          if (above) bar(mesh, beside(a, side, 0), beside(a, side, p.o), across(a, 0.15), along(a, 0.15));
+          else if (p.o < -depth - 1) bar(mesh, beside(a, side, p.o), beside(a, side, -depth), across(a, thick * 0.7), along(a, thick * 0.7));
+        }
+        if (above && k % 2 === 0 && p.o > HEADROOM) beam(a, p.o, thick * 0.6);
+      }
+    }
+    return;
+  }
+  if (form === "hung") return;
+
+  const main = to - from;
+  const height = form === "stayed" ? main / 4.5 : Math.max(small ? 4 : HEADROOM + 3, main / (small ? 14 : 9));
+  const thick = small ? 0.4 : Math.min(3, Math.max(1.2, height / 28));
+  const legs = sides.map((s) => s + Math.sign(s) * (thick + 0.1));
+  for (const [s, back] of [
+    [from, -1],
+    [to, 1],
+  ]) {
+    const foot = at(s);
+    if (isLoaded(s)) {
+      for (const side of legs) {
+        const top = beside(foot, side, height + thick);
+        const [x, y] = top;
+        bar(mesh, [x, y, Math.min(foot.ground, foot.base), -FOOT], top, across(foot, thick), along(foot, thick * 1.2));
+        bar(mesh, beside(foot, side - thick, height + thick), beside(foot, side + thick, height + thick), along(foot, thick * 1.2), up(0.01));
+      }
+      beam(foot, height - thick, thick * 0.8);
+      if (!small) beam(foot, -depth - thick * 0.8, thick * 0.8);
+    }
+    const behind = back < 0 ? from : bridge.length - to;
+    for (const side of legs) {
+      const cable = (s0: number, o0: number, s1: number, o1: number, half: number) => {
+        if (!isLoaded(s0) || !isLoaded(s1)) return;
+        const [a, b] = [at(s0), at(s1)];
+        bar(mesh, beside(a, side, o0), beside(b, side, o1), across(a, half), up(half));
+      };
+      if (form === "stayed") {
+        const n = Math.max(4, Math.min(12, Math.round(main / 2 / HANGERS_M)));
+        for (let k = 1; k <= n; k++) {
+          const high = height * (0.7 + (0.28 * k) / n);
+          cable(s, high, s - (back * (main / 2) * k) / (n + 0.4), 0, 0.25);
+          cable(s, high, s + (back * Math.min(main / 2, behind) * k) / n, 0, 0.25);
+        }
+        continue;
+      }
+      const half = small ? 0.15 : Math.max(0.35, main / 2500);
+      const low = small ? 1.2 : 2;
+      const n = Math.max(4, Math.round(main / 2 / (small ? 8 : HANGERS_M)));
+      const curve = (k: number) => low + (height - low) * (1 - k / n) ** 2;
+      for (let k = 0; k < n; k++) {
+        const place = (i: number) => s - (back * (main / 2) * i) / n;
+        cable(place(k), curve(k), place(k + 1), curve(k + 1), half);
+        if (k && isLoaded(place(k))) {
+          const f = at(place(k));
+          bar(mesh, beside(f, side, 0), beside(f, side, curve(k)), across(f, half * 0.4), along(f, half * 0.4));
+        }
+      }
+      // Down to the deck behind the pylon, or where the bridge ends there into the ground beyond.
+      const anchor = Math.min(behind, main * 0.35);
+      if (anchor >= height) cable(s, height, s + back * anchor, 0, half);
+      else if (isLoaded(s) && bridge.abutment[back < 0 ? 0 : 1]) {
+        const end = at(back < 0 ? 0 : bridge.length);
+        const [x, y, base, offset] = beside(end, side, 0);
+        const past = height * 1.5;
+        bar(mesh, beside(foot, side, height), [x + end.dir[0] * past * back, y + end.dir[1] * past * back, base, offset - 1], across(end, half), up(half));
+      }
+    }
+  }
+}
+
 /** Round arches on piers between s = 0 and the bridge's length. */
 function addArches(mesh: MeshBuilder, bridge: Bridge, at: (s: number) => Frame, height: number) {
   const bays = Math.max(2, Math.round(bridge.length / Math.min(22, Math.max(12, height * 0.7))));
@@ -250,8 +364,35 @@ function addArches(mesh: MeshBuilder, bridge: Bridge, at: (s: number) => Frame, 
   }
 }
 
+/** Where a bridge has piers, evenly spaced on both sides of a long span; `reach` is how far (m) one may move. */
+function pierPlaces(length: number, spansIn: (length: number) => number, span?: Span): { at: number; reach: number; end?: 0 | 1; fixed?: boolean }[] {
+  const places: ReturnType<typeof pierPlaces> = [];
+  const row = (from: number, to: number) => {
+    const n = spansIn(to - from);
+    const reach = ((to - from) / n) * 0.4;
+    for (let i = 0; i <= n; i++) {
+      const at = from + ((to - from) * i) / n;
+      // What is beside the span is the span's to place.
+      if (span && ((i === 0 && from > 0) || (i === n && to < length))) continue;
+      places.push({ at, reach, end: i === 0 && from === 0 ? 0 : i === n && to === length ? 1 : undefined });
+    }
+  };
+  if (!span) {
+    row(0, length);
+    return places;
+  }
+  if (span.from > 1) row(0, Math.min(span.from, length));
+  if (span.form === "arch" || span.form === "deck-arch")
+    for (let i = 0; i <= span.bays; i++) {
+      const at = span.from + ((span.to - span.from) * i) / span.bays;
+      if (at >= 0 && at <= length) places.push({ at, reach: 0, fixed: true, end: at < 1 ? 0 : at > length - 1 ? 1 : undefined });
+    }
+  if (span.to < length - 1) row(Math.max(0, span.to), length);
+  return places;
+}
+
 /** One vertex list for all bridges, see VERTEX_FLOATS; triangles. Piers keep off the `roads` on the ground where they can. */
-export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
+export function buildMesh(bridges: Bridge[], roads: Road[] = [], longSpans: Map<Bridge, Span> = new Map()): Float32Array {
   const mesh = new MeshBuilder();
   const all = bridges.map((bridge) => ({ bridge, ...framesOf(bridge) }));
 
@@ -299,11 +440,13 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
   for (const { bridge, frames, at } of all) {
     const profile: BridgeProfile = BRIDGE_PROFILES[bridge.kind];
     const half = bridge.width / 2;
+    const span = longSpans.get(bridge);
     const height = Math.max(...frames.map((f) => f.base + f.deck - f.ground));
-    const arched = profile.construction === "viaduct" && height >= ARCH_MIN_HEIGHT && bridge.length >= ARCH_MIN_LENGTH;
+    const arched = profile.construction === "viaduct" && !span && height >= ARCH_MIN_HEIGHT && bridge.length >= ARCH_MIN_LENGTH;
     const { min, max, perHeight } = profile.span;
     const target = Math.min(max, Math.max(min, height * perHeight));
-    const spans = bridge.length <= profile.freeSpan ? 1 : Math.ceil(bridge.length / target);
+    const spansIn = (length: number) => (length <= profile.freeSpan ? 1 : Math.ceil(length / target));
+    const spans = spansIn(bridge.length);
     const depth = arched ? SLAB + 0.8 : Math.min(profile.depth ?? 3, Math.max(1.2, bridge.length / spans / 18));
 
     addDeck(
@@ -315,14 +458,14 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
     );
 
     if (bridge.carried) continue;
-    const hangs = profile.hangsFrom !== undefined && height > profile.hangsFrom;
+    if (span) addSpan(mesh, bridge, at, span, depth);
     if (arched) addArches(mesh, bridge, at, height);
     else {
       let standing = 0; // where the last pier stands
-      for (let i = 0; i <= spans && !hangs; i++) {
-        const end = i === 0 ? 0 : i === spans ? 1 : undefined;
+      const places = pierPlaces(bridge.length, spansIn, span);
+      for (const [i, { end, reach, fixed, ...pier }] of places.entries()) {
         if (end !== undefined && bridge.abutment[end]) continue;
-        let place = (bridge.length * i) / spans;
+        let place = pier.at;
         let f = at(place);
         const placed = piers.near(f.x, f.y);
         // A junction is the end of several bridges, its pier stands once.
@@ -331,9 +474,8 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
           if (junctions.near(x, y).some((p) => Math.hypot(p[0] - x, p[1] - y) < 3)) continue;
           junctions.add(x, y, [x, y]);
         }
-        const reach = (bridge.length / spans) * 0.4;
         // Bridges side by side have their piers in one row across.
-        if (end === undefined) {
+        if (end === undefined && !fixed) {
           const shifts = placed.map(({ point }) => {
             const [dx, dy] = [point[0] - f.x, point[1] - f.y];
             return { along: dx * f.dir[0] + dy * f.dir[1], across: Math.abs(dy * f.dir[0] - dx * f.dir[1]) };
@@ -346,12 +488,12 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
         const thick = Math.min(3, Math.max(1.2, clear / 14)) / 2;
         const shaft = half * 0.4;
         const isFree = (g: Frame) => !blocked(bridge, g, shaft * 1.15, thick, g.base + g.deck - depth - 1);
-        if (!isFree(f)) {
+        if (!fixed && !isFree(f)) {
           // The nearest free place along the bridge. None: do without the pier if the span allows, else let it stand.
           let free: number | undefined;
           for (let d = PIER_STEP; d <= reach && free === undefined; d += PIER_STEP)
             free = [place + d, place - d].find((p) => p >= 0 && p <= bridge.length && isFree(at(p)));
-          if (free === undefined && (bridge.length * Math.min(spans, i + 1)) / spans - standing <= max) continue;
+          if (free === undefined && places[Math.min(places.length - 1, i + 1)].at - standing <= max) continue;
           if (free !== undefined) f = at((place = free));
         }
         standing = place;

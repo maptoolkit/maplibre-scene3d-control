@@ -2,6 +2,7 @@ import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { BRIDGE_PARTS, buildMesh, VERTEX_FLOATS } from "./mesh";
 import { buildBridges, Grid, SNAP_M } from "./network";
+import { longSpans, type KnownSpan } from "./spans";
 import {
   BRIDGE_COLORS,
   bridgeFilter,
@@ -24,6 +25,8 @@ const REBUILD_PAUSE = 4;
 /** Size of a cell of the decks' memory in mercator units (10 m at the equator) and how many cells it holds at most. */
 const MEMORY_CELL = 2.5e-7;
 const MEMORY_MAX = 50000;
+/** Long spans remembered at most. */
+const SPANS_MAX = 500;
 /** The cell itself first, then those around it. */
 const NEIGHBOURS = [
   [0, 0],
@@ -155,6 +158,8 @@ export class BridgeLayer implements CustomLayerInterface {
   /** Heights of the decks seen so far, by kind and place, and the terrain they stand on. */
   private readonly decks = new Map<string, number>();
   private terrain = "";
+  /** The long spans seen so far, in mercator: a bridge keeps its construction when the map moves on. */
+  private spans: KnownSpan[] = [];
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly options: BridgeLayerOptions) {
@@ -314,7 +319,10 @@ export class BridgeLayer implements CustomLayerInterface {
     };
     // Decks whose both ends were in view keep their height when the map moves on and an end goes out of it.
     const terrain = map.getTerrain()!.source;
-    if (terrain !== this.terrain) this.decks.clear();
+    if (terrain !== this.terrain) {
+      this.decks.clear();
+      this.spans = [];
+    }
     this.terrain = terrain;
     const place = (x: number, y: number) => [Math.floor((origin.x + x * scale) / MEMORY_CELL), Math.floor((origin.y - y * scale) / MEMORY_CELL)];
     const recall = (kind: BridgeKind, x: number, y: number) => {
@@ -329,13 +337,62 @@ export class BridgeLayer implements CustomLayerInterface {
     if (this.decks.size > MEMORY_MAX) this.decks.clear();
     // Not from coarse terrain or half of an interchange while tiles still load.
     if (loaded) for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
-    const mesh = buildMesh(bridges, this.roads(map, toLocal));
+    const known = this.spans.map((s) => ({
+      ...s,
+      start: [(s.start[0] - origin.x) / scale, (origin.y - s.start[1]) / scale] as Point,
+      end: [(s.end[0] - origin.x) / scale, (origin.y - s.end[1]) / scale] as Point,
+    }));
+    const { spans, found } = longSpans(bridges, this.water(map, origin, scale), known);
+    if (loaded && found.length) {
+      const toMercator = ([x, y]: Point): Point => [origin.x + x * scale, origin.y - y * scale];
+      this.spans = [...this.spans, ...found.map((s) => ({ ...s, start: toMercator(s.start), end: toMercator(s.end) }))].slice(-SPANS_MAX);
+    }
+    const mesh = buildMesh(bridges, this.roads(map, toLocal), spans);
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     map.triggerRepaint();
+  }
+
+  /** Whether a point lies in a lake, a river's bed or the sea, in the tiles loaded now. */
+  private water(map: MaplibreMap, origin: MercatorCoordinate, scale: number): (p: Point) => boolean {
+    const { source, tileZoom } = this.options;
+    const filter = [
+      "all",
+      [">=", ["zoom"], tileZoom],
+      ["in", ["geometry-type"], ["literal", ["Polygon", "MultiPolygon"]]],
+      ["!=", ["get", "intermittent"], 1],
+    ] as never;
+    let polygons: { box: [number, number, number, number]; rings: number[][][] }[] | undefined;
+    const load = () =>
+      (map.querySourceFeatures(source, { sourceLayer: "water", filter }) as TileFeature[]).flatMap(({ geometry }) =>
+        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((rings: number[][][]) => {
+          const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+          for (const [x, y] of rings[0]) {
+            box[0] = Math.min(box[0], x);
+            box[1] = Math.min(box[1], y);
+            box[2] = Math.max(box[2], x);
+            box[3] = Math.max(box[3], y);
+          }
+          return { box, rings };
+        }),
+      );
+    return ([px, py]) => {
+      polygons ??= load();
+      const { lng, lat } = new MercatorCoordinate(origin.x + px * scale, origin.y - py * scale).toLngLat();
+      return polygons.some(({ box, rings }) => {
+        if (lng < box[0] || lng > box[2] || lat < box[1] || lat > box[3]) return false;
+        let inside = false;
+        for (const ring of rings)
+          for (let i = 1; i < ring.length; i++) {
+            const [[ax, ay], [bx, by]] = [ring[i - 1], ring[i]];
+            if (ay > lat !== by > lat && lng < ax + ((lat - ay) / (by - ay)) * (bx - ax)) inside = !inside;
+          }
+        return inside;
+      });
+    };
   }
 
   /** What runs on the ground, for the piers to keep off. */
