@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/bridges/BridgeLayer";
 import { buildMesh, BRIDGE_PARTS, VERTEX_FLOATS } from "../src/bridges/mesh";
 import { buildBridges } from "../src/bridges/network";
-import type { BridgePiece, Point } from "../src/bridges/types";
+import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
 const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
@@ -378,6 +378,18 @@ describe("buildMesh", () => {
     const sides = new Set(tops([track(0), track(4)]).map((v) => Math.round(v.y)));
     expect(sides).toEqual(new Set([-3, 7]));
     expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
+  });
+});
+
+describe("kindOf", () => {
+  const kinds = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
+  it("tells the kind from type and subtype, and only of the kinds asked for", () => {
+    for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary"]) expect(kindOf({ type }, kinds)).toBe(type);
+    expect(kindOf({ type: "railway", subtype: "rail" }, kinds)).toBe("railway");
+    expect(kindOf({ type: "railway", subtype: "subway" }, kinds)).toBe("light_rail");
+    expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "path" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "trunk" }, ["motorway"])).toBeUndefined();
   });
 });
 

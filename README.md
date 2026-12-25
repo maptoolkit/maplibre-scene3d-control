@@ -174,13 +174,13 @@ bridges_3d: {
   position: "below-labels",      // as for the other parts
   source: "mtk",                 // the default; a vector source of the style
   "source-layer": "road",        // the default
-  types: ["motorway", "railway", "light_rail"], // the default: all kinds the control knows
+  types: ["motorway", "railway", "light_rail", "trunk", "primary", "secondary", "tertiary"], // the default: all kinds the control knows
   tile_zoom: 14,                 // the default: bridges in coarser tiles (the distance) stay lines
   colors: { structure: "#f0efeb", motorway: "hsl(225, 35%, 65%)", ramp: "#ffffff", ballast: "#d1ccc2", rail: "hsl(45, 35%, 50%)" },
 }
 ```
 
-- **Kinds**, by `type` / `subtype` of the features with `crossing: "bridge"`: `motorway` (box girder on piers, ramps narrower), `railway` (ballast trough with rails; a round-arched viaduct from 10 m above the ground on), `light_rail` (light rail and subway, always on girders). Other roads and paths stay lines on the ground for now; a new kind is a profile in `src/bridges/types.ts`.
+- **Kinds**, by `type` / `subtype` of the features with `crossing: "bridge"`: `motorway` (box girder on piers, ramps narrower), `railway` (ballast trough with rails; a round-arched viaduct from 10 m above the ground on), `light_rail` (light rail and subway, always on girders). `trunk`, `primary`, `secondary` and `tertiary` are girders too, narrower by class. The colour `motorway` also covers trunk and primary roads, `ramp` also secondary and tertiary ones, as the Summer style draws them. Trams, smaller roads and paths stay lines on the ground for now, also where they share a bridge with a road; a new kind is a profile in `src/bridges/types.ts`.
 - **Heights** come from the terrain at the abutments, never from under the bridge. Pieces cut by tiles or tags are joined first, a ramp follows the deck it leaves until the two part, and a bridge of a higher `layer` passes over the ones it crosses. A bridge that runs along under one of a higher `layer`, such as a metro under a road, is its lower deck. On flat ground a bridge rises gently towards a clearance of 5.5 m.
 - **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only).
 - The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck low, until the map has shown them once.

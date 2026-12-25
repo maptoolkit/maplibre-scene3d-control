@@ -1,6 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
 
-/** The parts of a bridge that carry a colour of their own. */
+/** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
 export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail";
 
 /** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
@@ -39,6 +39,14 @@ const RAIL = {
   clearance: 5.5,
 } as const;
 
+const ROAD = {
+  construction: "girder",
+  span: { min: 20, max: 80, perHeight: 1.6 },
+  freeSpan: 35,
+  grade: 0.05,
+  clearance: 5,
+} as const;
+
 /** The profile per kind of bridge. New kinds go here and into {@link BRIDGE_TYPES}, most important first. */
 export const BRIDGE_PROFILES = {
   motorway: {
@@ -55,6 +63,10 @@ export const BRIDGE_PROFILES = {
   railway: { ...RAIL, construction: "viaduct" },
   // Elevated city railways stand on girders, however high.
   light_rail: { ...RAIL, construction: "girder" },
+  trunk: { ...ROAD, width: 11, ramp: { width: 7, surface: "ramp" }, surface: "motorway", parapet: { height: 1, width: 0.4 } },
+  primary: { ...ROAD, width: 10, ramp: { width: 6.5, surface: "ramp" }, surface: "motorway", parapet: { height: 1, width: 0.35 } },
+  secondary: { ...ROAD, width: 9, ramp: { width: 6, surface: "ramp" }, surface: "ramp", parapet: { height: 1, width: 0.3 } },
+  tertiary: { ...ROAD, width: 8, ramp: { width: 6, surface: "ramp" }, surface: "ramp", parapet: { height: 1, width: 0.3 } },
 } as const satisfies Record<string, BridgeProfile>;
 
 export type BridgeKind = keyof typeof BRIDGE_PROFILES;
@@ -65,6 +77,10 @@ const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = 
   // Trams mostly share the bridge of a road and wait for that one.
   railway: { type: "railway", subtypes: ["rail", "narrow_gauge", "preserved"] },
   light_rail: { type: "railway", subtypes: ["light_rail", "subway"] },
+  trunk: { type: "trunk" },
+  primary: { type: "primary" },
+  secondary: { type: "secondary" },
+  tertiary: { type: "tertiary" },
 };
 
 /** The kind of a bridge in the tiles, if it is one of `kinds`. */
