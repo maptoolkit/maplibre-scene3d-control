@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/MeshLayer";
 import { buildMesh, BRIDGE_PARTS } from "../src/bridges/mesh";
 import { VERTEX_FLOATS } from "../src/mesh";
-import { buildBridges } from "../src/bridges/network";
-import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point } from "../src/bridges/types";
+import { buildBridges, rising } from "../src/bridges/network";
+import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
 const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
@@ -421,6 +421,79 @@ describe("buildMesh", () => {
     const sides = new Set(tops([track(0), track(4)]).map((v) => Math.round(v.y)));
     expect(sides).toEqual(new Set([-3, 7]));
     expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
+  });
+});
+
+describe("approaches", () => {
+  const bridge = piece([
+    [0, 0],
+    [400, 0],
+  ]);
+  const road = (points: Point[], extra: Partial<Road> = {}): Road => ({ points, width: 11, family: "road", ...extra });
+  const before = road([
+    [-200, 0],
+    [0, 0],
+  ]);
+  const build = (...ways: Road[]) => buildBridges([bridge], valley, undefined, ways)[0];
+
+  it("goes on along the course of the road by a share of its length, down to the ground", () => {
+    const bend = road([
+      [400, 0],
+      [410, 0],
+      [450, 20],
+    ]);
+    const b = build(before, bend);
+    expect(b.approach[0]).toBeCloseTo(32);
+    expect(b.approach[1]).toBeCloseTo(32);
+    expect(b.length).toBeCloseTo(464);
+    expect(b.stations[0].x).toBeCloseTo(-32);
+    expect(b.stations[b.stations.length - 1].y).toBeGreaterThan(5);
+    for (const [s, end] of [
+      [b.stations[0], 0],
+      [b.stations[b.stations.length - 1], b.length],
+    ] as const) {
+      expect(s.base).toBeCloseTo(s.ground);
+      expect(rising(b, end)).toBe(0);
+    }
+    expect(rising(b, 232)).toBe(1);
+  });
+
+  it("ends with the bridge where nothing of its kind continues", () => {
+    expect(build().approach).toEqual([0, 0]);
+    expect(build({ ...before, family: "track" }).approach).toEqual([0, 0]);
+  });
+
+  it("stops at a fork and before a road that crosses", () => {
+    const fork = [
+      road([
+        [0, 0],
+        [-100, 10],
+      ]),
+      road([
+        [0, 0],
+        [-100, -10],
+      ]),
+    ];
+    expect(build(...fork).approach[0]).toBe(0);
+    const cross = road([
+      [-25, -50],
+      [-25, 50],
+    ]);
+    expect(build(before, cross).approach[0]).toBeCloseTo(14);
+  });
+
+  it("puts the end of the deck under the ground", () => {
+    const mesh = vertices(buildMesh([build(before)], []));
+    const tip = mesh.filter((v) => v.x < -31.9 && v.n[2] > 0.9);
+    expect(tip.length).toBeGreaterThan(0);
+    for (const v of tip) expect(v.z).toBeLessThan(100);
+    expect(
+      mesh.every((v) =>
+        Object.values(v)
+          .flat()
+          .every((n) => typeof n === "string" || Number.isFinite(n)),
+      ),
+    ).toBe(true);
   });
 });
 

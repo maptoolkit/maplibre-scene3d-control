@@ -177,12 +177,16 @@ export interface BridgePiece {
   layer?: number;
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
+  /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
+  missing?: string;
 }
 
-/** A road or railway on the ground, which piers keep off. */
+/** What runs on the ground: piers keep off it, and bridges go over into it. */
 export interface Road {
   points: Point[];
+  /** 0 for a path, on which piers may stand. */
   width: number;
+  family?: "road" | "track" | "path";
 }
 
 /** Widths (m) of what runs on the ground, by the `type` in the tiles. Piers may stand on what is not here. */

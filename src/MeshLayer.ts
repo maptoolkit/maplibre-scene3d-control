@@ -29,6 +29,8 @@ export interface Piece {
   points: Point[];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
+  /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
+  missing?: string;
 }
 
 /** What a build works with: metres around the middle of the map. */
@@ -40,7 +42,12 @@ export interface Scope {
   toLngLat: (p: Point) => LngLat;
   toMercator: (p: Point) => Point;
   fromMercator: (p: Point) => Point;
+  /** See `cutter`. */
+  cut?: Cutter;
 }
+
+/** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
+type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[];
 
 const vertexShader = (parts: number) => `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
@@ -153,6 +160,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     private readonly style: MeshStyle<Part>,
   ) {}
 
+  /** How far (m) from the ends of a line the build looks for others. */
+  protected readonly reach: number = 0;
   /** The lines to build from. */
   protected abstract pieces(scope: Scope): P[];
   /** What tells a piece from another one in the same place. */
@@ -309,7 +318,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const pieces = this.pieces(scope);
     // The key is in mercator, the origin moves with the map.
     const at = (p: Point) => toMercator(p).map((v) => Math.round(v * 1e8));
-    const key = pieces.map((p) => `${this.keyOf(p)}${p.open}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
+    const key = pieces.map((p) => `${this.keyOf(p)}${p.open}${p.missing}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
     const rounded = (h: number | undefined) => (h === undefined ? NaN : Math.round(h * 10));
     if (key === this.key && (this.remembered || !loaded) && this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))) return;
     this.key = key;
@@ -374,7 +383,10 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   /** Cuts the lines of features at the edges of their tiles: beyond them a tile repeats its neighbours. */
-  protected cutter(scope: Scope): (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[] {
+  protected cutter(scope: Scope): Cutter {
+    return (scope.cut ??= this.newCutter(scope));
+  }
+  private newCutter(scope: Scope): Cutter {
     const { toLocal, fromMercator } = scope;
     const loaded = new Set(this.query(scope, ["literal", true] as never).map(({ tile }) => (tile ? `${tile.z}/${tile.x}/${tile.y}` : "")));
     /** The tiles that have a loaded one inside. */
@@ -418,8 +430,20 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
           ][side];
           return !isLoaded(tile.z, tile.x + dx, tile.y + dy);
         };
-        for (const { points: part, cut } of clipLine(points, box))
-          pieces.push({ points: part, open: [cut[0] && open(part[0]), cut[1] && open(part[part.length - 1])] });
+        /** The sides on which the next tile is within reach and has not loaded. */
+        const missing = ([x, y]: Point) =>
+          [
+            [x - x0, -1, 0],
+            [x1 - x, 1, 0],
+            [y1 - y, 0, -1],
+            [y - y0, 0, 1],
+          ]
+            .map(([gap, dx, dy]) => +(gap < this.reach && !isLoaded(tile.z, tile.x + dx, tile.y + dy)))
+            .join("");
+        for (const { points: part, cut } of clipLine(points, box)) {
+          const ends = [part[0], part[part.length - 1]];
+          pieces.push({ points: part, open: [cut[0] && open(ends[0]), cut[1] && open(ends[1])], missing: ends.map(missing).join("") });
+        }
       }
       return pieces;
     };

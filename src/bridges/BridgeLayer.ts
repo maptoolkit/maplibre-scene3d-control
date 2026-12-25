@@ -1,5 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
-import { linesOf, MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
+import { MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
+import { LONGEST } from "./approaches";
 import { BRIDGE_PARTS, buildMesh } from "./mesh";
 import { buildBridges, Grid, SNAP_M } from "./network";
 import {
@@ -52,6 +53,9 @@ export class BridgeLayer extends MeshLayer<BridgePart, BridgePiece> {
     this.decks.clear();
   }
 
+  /** The way that goes on at an end may be in the next tile. */
+  protected readonly reach = LONGEST;
+
   protected keyOf({ kind }: BridgePiece) {
     return kind;
   }
@@ -68,23 +72,31 @@ export class BridgeLayer extends MeshLayer<BridgePart, BridgePiece> {
       }
       return undefined;
     };
-    const bridges = buildBridges(pieces, ground, recall);
+    const ways = this.ways(scope);
+    const bridges = buildBridges(pieces, ground, recall, ways);
     if (this.decks.size > MEMORY_MAX) this.decks.clear();
     // Not from coarse terrain or half of an interchange while tiles still load.
     if (loaded) for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
-    return buildMesh(bridges, this.roads(scope));
+    return buildMesh(
+      bridges,
+      ways.filter((way) => way.width > 0),
+    );
   }
 
-  /** What runs on the ground, for the piers to keep off. */
-  private roads(scope: Scope): Road[] {
+  /** What runs on the ground: piers keep off it, and the bridges go over into it. */
+  private ways(scope: Scope): Road[] {
     const filter = [
       "all",
       ["!", ["in", ["get", "crossing"], ["literal", ["bridge", "tunnel"]]]],
-      ["in", ["get", "type"], ["literal", Object.keys(ROAD_WIDTHS)]],
+      ["in", ["get", "type"], ["literal", [...Object.keys(ROAD_WIDTHS), "path"]]],
     ] as never;
-    return this.query(scope, filter).flatMap(({ geometry, properties }) => {
-      const width = properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[String(properties?.type)];
-      return linesOf(geometry).map((line) => ({ points: line.map(scope.toLocal), width }));
+    const cut = this.cutter(scope);
+    return this.query(scope, filter).flatMap((feature) => {
+      const { properties } = feature;
+      const type = String(properties?.type);
+      const width = type === "path" ? 0 : properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[type];
+      const family = type === "path" ? "path" : type === "railway" ? "track" : "road";
+      return cut(feature).map(({ points }): Road => ({ points, width, family }));
     });
   }
 
