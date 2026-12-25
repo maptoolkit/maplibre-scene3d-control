@@ -365,6 +365,31 @@ describe("buildMesh", () => {
     for (const x of moved) expect(Math.abs(x - middle)).toBeGreaterThan(6);
   });
 
+  it("lays tram tracks on the deck of the road they share, and builds a bridge for those on their own", () => {
+    const line = (y: number): Point[] => [
+      [0, y],
+      [400, y],
+    ];
+    const build = (road: number) => buildBridges([piece(line(road), { kind: "primary" }), piece(line(2), { kind: "tram" })], valley);
+    const [shared, alone] = [build(0), build(30)];
+    const tram = shared.find((b) => b.kind === "tram")!;
+    expect(tram.carried).toBe(true);
+    expect(new Set(vertices(buildMesh([tram])).map((v) => v.part))).toEqual(new Set(["rail"]));
+    expect(alone.find((b) => b.kind === "tram")!.carried).toBe(false);
+  });
+
+  it("keeps a path beside a road bridge at the height of its deck, without piers", () => {
+    const line = (y: number): Point[] => [
+      [0, y],
+      [400, y],
+    ];
+    const bridges = buildBridges([piece(line(0), { kind: "primary" }), piece(line(8), { kind: "path" })], valley);
+    const [road, path] = (["primary", "path"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
+    expect(path.carried).toBe(true);
+    path.stations.forEach((s, i) => expect(s.base + s.camber).toBeCloseTo(road.stations[i].base + road.stations[i].camber));
+    expect(Math.min(...vertices(buildMesh([path])).map((v) => v.offset))).toBeGreaterThan(-3);
+  });
+
   it("leaves out the parapets between two tracks side by side", () => {
     const track = (y: number) =>
       piece(
@@ -384,11 +409,13 @@ describe("buildMesh", () => {
 describe("kindOf", () => {
   const kinds = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
   it("tells the kind from type and subtype, and only of the kinds asked for", () => {
-    for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary"]) expect(kindOf({ type }, kinds)).toBe(type);
+    for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track"]) expect(kindOf({ type }, kinds)).toBe(type);
     expect(kindOf({ type: "railway", subtype: "rail" }, kinds)).toBe("railway");
     expect(kindOf({ type: "railway", subtype: "subway" }, kinds)).toBe("light_rail");
-    expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBeUndefined();
-    expect(kindOf({ type: "path" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBe("tram");
+    expect(kindOf({ type: "railway", subtype: "miniature" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "path", subtype: "footway" }, kinds)).toBe("path");
+    expect(kindOf({ type: "path", subtype: "corridor" }, kinds)).toBeUndefined();
     expect(kindOf({ type: "trunk" }, ["motorway"])).toBeUndefined();
   });
 });

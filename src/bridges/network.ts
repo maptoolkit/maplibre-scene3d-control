@@ -14,6 +14,10 @@ const TOUCH_M = 25;
 const BESIDE_M = 8;
 /** A bridge climbs no steeper than this towards one it has to cross, where the junction before it can be higher. */
 const MAX_GRADE = 0.06;
+/** The steepest a bridge gets off an abutment to clear what it crosses (m per m); beyond that it passes too low. */
+const STEEPEST = 0.12;
+/** Gap (m) between the deck of a road and a path that still belongs to its bridge. */
+const BESIDE_DECK_M = 4;
 /** How little a ramp bends the bridge it joins. */
 const RAMP_WEIGHT = 1e-3;
 /** The deck stays this far (m) above the terrain between its ends. */
@@ -40,6 +44,8 @@ export interface Bridge {
   width: number;
   length: number;
   stations: Station[];
+  /** Whether it goes along with the deck of another bridge and stands on nothing itself. */
+  carried: boolean;
   /** Whether the start / the end stands on the ground, on an abutment. */
   abutment: [start: boolean, end: boolean];
   /** Whether the heights rest on something known at both ends, not on a guess for what has not loaded. */
@@ -58,8 +64,8 @@ interface Edge {
   nodes: [number, number];
 }
 
-/** Tracks and roads never join, even where they end side by side. */
-const onRails = (kind: BridgeKind) => BRIDGE_PROFILES[kind].surface === "ballast";
+/** Roads, tracks and paths join only their own, even where they end side by side. */
+const familyOf = (kind: BridgeKind) => ({ ballast: "track", path: "path" })[BRIDGE_PROFILES[kind].surface as string] ?? "road";
 
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const lengthOf = (points: Point[]) => points.reduce((sum, p, i) => (i ? sum + distance(points[i - 1], p) : 0), 0);
@@ -93,8 +99,8 @@ export function closest(p: Point, a: Point, b: Point): { t: number; d: number } 
 /** Cuts the pieces where another piece ends on them, so that a ramp leaving a bridge shares a point with it. */
 function splitAtJunctions(pieces: BridgePiece[]): BridgePiece[] {
   const size = 50;
-  const ends = new Grid<{ p: Point; rails: boolean }>(size);
-  for (const { points, kind } of pieces) for (const p of [points[0], points[points.length - 1]]) ends.add(p[0], p[1], { p, rails: onRails(kind) });
+  const ends = new Grid<{ p: Point; family: string }>(size);
+  for (const { points, kind } of pieces) for (const p of [points[0], points[points.length - 1]]) ends.add(p[0], p[1], { p, family: familyOf(kind) });
   return pieces.flatMap((piece) => {
     const { points } = piece;
     const first = points[0];
@@ -107,8 +113,8 @@ function splitAtJunctions(pieces: BridgePiece[]): BridgePiece[] {
       const steps = Math.ceil(distance(a, b) / size) || 1;
       const seen = new Set<Point>();
       for (let s = 0; s <= steps; s++) {
-        for (const { p, rails } of ends.near(a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps)) {
-          if (seen.has(p) || rails !== onRails(piece.kind)) continue;
+        for (const { p, family } of ends.near(a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps)) {
+          if (seen.has(p) || family !== familyOf(piece.kind)) continue;
           seen.add(p);
           if (distance(p, first) < SNAP_M || distance(p, last) < SNAP_M) continue;
           const { t, d } = closest(p, a, b);
@@ -162,18 +168,18 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   const pieces = splitAtJunctions(input.filter((p) => p.points.length > 1 && lengthOf(p.points) > 0.5));
 
   // Nodes: the ends, those within SNAP_M as one.
-  const nodes: { point: Point; rails: boolean; edges: Set<number>; open: boolean }[] = [];
+  const nodes: { point: Point; family: string; edges: Set<number>; open: boolean }[] = [];
   const grid = new Grid<number>(SNAP_M * 2);
-  const nodeAt = (p: Point, rails: boolean) => {
-    for (const n of grid.near(p[0], p[1])) if (nodes[n].rails === rails && distance(nodes[n].point, p) < SNAP_M) return n;
-    nodes.push({ point: p, rails, edges: new Set(), open: false });
+  const nodeAt = (p: Point, family: string) => {
+    for (const n of grid.near(p[0], p[1])) if (nodes[n].family === family && distance(nodes[n].point, p) < SNAP_M) return n;
+    nodes.push({ point: p, family, edges: new Set(), open: false });
     grid.add(p[0], p[1], nodes.length - 1);
     return nodes.length - 1;
   };
   const edges: (Edge | null)[] = [];
   const ringEnds = new Set<number>();
   for (const { points, kind, ramp, layer, open } of pieces) {
-    const ends: [number, number] = [nodeAt(points[0], onRails(kind)), nodeAt(points[points.length - 1], onRails(kind))];
+    const ends: [number, number] = [nodeAt(points[0], familyOf(kind)), nodeAt(points[points.length - 1], familyOf(kind))];
     if (ends[0] === ends[1] && lengthOf(points) < SNAP_M * 2) continue;
     if (ends[0] === ends[1]) ringEnds.add(ends[0]);
     ends.forEach((n, i) => {
@@ -229,6 +235,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     return {
       kind: edge.kind,
       ramp: edge.ramp,
+      carried: false,
       width: (edge.ramp && profile.ramp?.width) || profile.width,
       length: lengths[i],
       stations: stations.map((s) => ({
@@ -255,6 +262,39 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     }
     if (!raised || round === 10) break;
     ({ heights, settled } = solveHeights(links, given, least));
+  }
+  // Tracks and paths that begin on or beside the deck of a road begin at its height.
+  if (bridges.some((b) => sharesDeck(b.kind))) {
+    const deckAt = roadDecks(bridges);
+    let shared = false;
+    bridges.forEach((bridge, b) => {
+      if (!sharesDeck(bridge.kind)) return;
+      ends[b].forEach((n, end) => {
+        const s = bridge.stations[end ? bridge.stations.length - 1 : 0];
+        const deck = deckAt(bridge.kind, s);
+        if (!deck || Math.abs(deck.base + deck.camber - s.base) < 0.5) return;
+        given[n] = deck.base + deck.camber;
+        bridge.abutment[end] = false;
+        shared = true;
+      });
+    });
+    if (shared) {
+      // A short piece off such a deck ends at stairs, not on the ground.
+      bridges.forEach((bridge, b) => {
+        if (!sharesDeck(bridge.kind)) return;
+        ends[b].forEach((n, end) => {
+          const from = given[ends[b][1 - end]];
+          if (!bridge.abutment[end] || bridge.abutment[1 - end] || from === undefined) return;
+          const lowest = from - bridge.length * STEEPEST;
+          if (given[n] === undefined || given[n]! >= lowest) return;
+          given[n] = lowest;
+          bridge.abutment[end] = false;
+        });
+      });
+      ({ heights, settled } = solveHeights(links, given, least));
+      shapeDecks(bridges, ends, heights, floors);
+    }
+    shareDecks(bridges, roadDecks(bridges));
   }
   lowerDecks(bridges, ends);
   return bridges;
@@ -361,6 +401,12 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
       needs.set(nodes[0], Math.max(needs.get(nodes[0]) ?? -1e4, need - stations[k].at * MAX_GRADE));
       needs.set(nodes[1], Math.max(needs.get(nodes[1]) ?? -1e4, need - (bridge.length - stations[k].at) * MAX_GRADE));
     });
+    for (let k = 1; k < last; k++) {
+      const reach = bridge.abutment.map((fixed, end) =>
+        fixed ? heights[nodes[end]] + (end ? bridge.length - stations[k].at : stations[k].at) * STEEPEST : Infinity,
+      );
+      least[k] = Math.min(least[k], Math.max(stations[k].ground + DECK_ABOVE_GROUND_M, Math.min(...reach)));
+    }
     const free = [...least];
 
     // Leaving another bridge, the two decks are one surface until they part.
@@ -375,6 +421,7 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
         let best: { height: number; d: number } | undefined;
         for (const other of done.near(s.x, s.y)) {
           const { bridge: host, i } = other;
+          if (sharesDeck(host.kind)) continue;
           const [c, d] = [host.stations[i - 1], host.stations[i]];
           // Another layer that does not start here too is a bridge it crosses.
           if (d.layer !== s.layer && !startsAt(stations[step === 1 ? 0 : last], node, other)) continue;
@@ -486,6 +533,43 @@ function lowerDecks(bridges: Bridge[], ends: [number, number][]) {
       s.base -= Math.min(drop, start, end);
     });
   });
+}
+
+const sharesDeck = (kind: BridgeKind) => !!(BRIDGE_PROFILES[kind] as BridgeProfile).shares;
+
+/** The height of a road's deck of this layer at a point on it, or for a path beside it. */
+type DeckAt = (kind: BridgeKind, s: { x: number; y: number; layer: number }) => { base: number; camber: number } | undefined;
+
+function roadDecks(bridges: Bridge[]): DeckAt {
+  const grid = new Grid<{ host: Bridge; i: number }>(24);
+  for (const host of bridges)
+    if (familyOf(host.kind) === "road")
+      host.stations.forEach((s, i) => {
+        if (i) grid.add((host.stations[i - 1].x + s.x) / 2, (host.stations[i - 1].y + s.y) / 2, { host, i });
+      });
+  return (kind, s) => {
+    const beside = familyOf(kind) === "path" ? BRIDGE_PROFILES[kind].width / 2 + BESIDE_DECK_M : 0;
+    let best: { d: number; base: number; camber: number } | undefined;
+    for (const { host, i } of grid.near(s.x, s.y)) {
+      const [c, d] = [host.stations[i - 1], host.stations[i]];
+      if (d.layer !== s.layer) continue;
+      const hit = closest([s.x, s.y], [c.x, c.y], [d.x, d.y]);
+      if (hit.d > host.width / 2 + beside || (best && best.d <= hit.d)) continue;
+      best = { d: hit.d, base: c.base + (d.base - c.base) * hit.t, camber: c.camber + (d.camber - c.camber) * hit.t };
+    }
+    return best;
+  };
+}
+
+/** Tracks in a road and the paths beside it are at the height of the road's deck, for most of their length at least. */
+function shareDecks(bridges: Bridge[], deckAt: DeckAt) {
+  for (const bridge of bridges) {
+    if (!sharesDeck(bridge.kind)) continue;
+    const on = bridge.stations.map((s) => deckAt(bridge.kind, s));
+    if (on.filter(Boolean).length < bridge.stations.length / 2) continue;
+    bridge.carried = true;
+    on.forEach((deck, i) => deck && Object.assign(bridge.stations[i], { base: deck.base, camber: deck.camber }));
+  }
 }
 
 type XY = { x: number; y: number };

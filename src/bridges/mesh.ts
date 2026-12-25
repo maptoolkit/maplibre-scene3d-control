@@ -2,13 +2,13 @@ import { closest, Grid, type Bridge } from "./network";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
 /** The parts in the order of their index in the vertices. */
-export const BRIDGE_PARTS: readonly BridgePart[] = ["structure", "motorway", "ramp", "ballast", "rail"];
+export const BRIDGE_PARTS: readonly BridgePart[] = ["structure", "motorway", "ramp", "ballast", "rail", "path"];
 /** Floats per vertex: x, y, base (scales with the terrain's exaggeration), offset (does not), normal, part. */
 export const VERTEX_FLOATS = 8;
 
 /** The deck lies this far above its ends' ground, so that it does not flicker with the terrain. */
 const LIFT = 0.15;
-/** A through road lies this much above the ramps that join it, so that its surface wins where they overlap. */
+/** A major road lies this much above the ramps and half as much above the minor roads that join it, so that its surface wins where they overlap. */
 const LIFT_OVER_RAMP = 0.15;
 /** Thickness of the deck slab at its edge. */
 const SLAB = 0.5;
@@ -89,7 +89,7 @@ function framesOf(bridge: Bridge): { frames: Frame[]; at: (distance: number) => 
       left: [-dir[1] * miter, dir[0] * miter],
       ground: s.ground,
       base: s.base,
-      deck: s.camber + LIFT + (bridge.ramp ? 0 : LIFT_OVER_RAMP),
+      deck: s.camber + LIFT + (bridge.ramp ? 0 : !bridge.carried && BRIDGE_PROFILES[bridge.kind].surface === "ramp" ? LIFT_OVER_RAMP / 2 : LIFT_OVER_RAMP),
     };
   });
   const at = (distance: number): Frame => {
@@ -146,6 +146,9 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
     [[-half + width, 0], [half - width, 0], [0, 1], surface],
     [[-web, -depth], [web, -depth], [0, -1], "structure"],
   ];
+  // Tracks in a road are only rails.
+  const railsOnly = bridge.carried && !!profile.gauge;
+  if (railsOnly) common.length = 0;
   if (profile.gauge) {
     for (const x of [-profile.gauge / 2, profile.gauge / 2]) {
       common.push([[x - 0.15, 0.2], [x + 0.15, 0.2], [0, 1], "rail"]);
@@ -155,7 +158,8 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
   for (let i = 1; i < frames.length; i++) {
     const [a, b] = [frames[i - 1], frames[i]];
     const strips = [...common];
-    [1, -1].forEach((s, k) => {
+    ([1, -1] as const).forEach((s, k) => {
+      if (railsOnly) return;
       const parapet = parapets[i - 1][k] && parapets[i][k];
       const top = parapet ? height : 0;
       if (parapet) strips.push([[s * (half - width), 0], [s * (half - width), height], [-s, 0], "structure"]);
@@ -227,7 +231,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
   // Tracks and carriageways side by side, ramps joining: no parapet where another deck goes on.
   const cell = 24;
   const grid = new Grid<{ owner: Bridge; a: Frame; b: Frame }>(cell);
-  for (const { bridge, frames } of all)
+  for (const { bridge, frames } of all.filter(({ bridge: { carried, kind } }) => !carried || kind === "path"))
     for (let i = 1; i < frames.length; i++) {
       const [a, b] = [frames[i - 1], frames[i]];
       grid.add((a.x + b.x) / 2, (a.y + b.y) / 2, { owner: bridge, a, b });
@@ -273,7 +277,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
     const { min, max, perHeight } = profile.span;
     const target = Math.min(max, Math.max(min, height * perHeight));
     const spans = bridge.length <= profile.freeSpan ? 1 : Math.ceil(bridge.length / target);
-    const depth = arched ? SLAB + 0.8 : Math.min(3, Math.max(1.2, bridge.length / spans / 18));
+    const depth = arched ? SLAB + 0.8 : Math.min(profile.depth ?? 3, Math.max(1.2, bridge.length / spans / 18));
 
     addDeck(
       mesh,
@@ -283,10 +287,12 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
       frames.map((f) => [isEdge(bridge, f, half), isEdge(bridge, f, -half)]),
     );
 
+    if (bridge.carried) continue;
+    const hangs = profile.hangsFrom !== undefined && height > profile.hangsFrom;
     if (arched) addArches(mesh, bridge, at, height);
     else {
       let standing = 0; // where the last pier stands
-      for (let i = 0; i <= spans; i++) {
+      for (let i = 0; i <= spans && !hangs; i++) {
         const end = i === 0 ? 0 : i === spans ? 1 : undefined;
         if (end !== undefined && bridge.abutment[end]) continue;
         let place = (bridge.length * i) / spans;
