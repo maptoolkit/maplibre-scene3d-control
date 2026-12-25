@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/bridges/BridgeLayer";
 import { buildMesh, BRIDGE_PARTS, VERTEX_FLOATS } from "../src/bridges/mesh";
-import { buildBridges } from "../src/bridges/network";
-import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point } from "../src/bridges/types";
+import { buildBridges, rising } from "../src/bridges/network";
+import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
 const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
@@ -365,6 +365,48 @@ describe("buildMesh", () => {
     for (const x of moved) expect(Math.abs(x - middle)).toBeGreaterThan(6);
   });
 
+  it("lays tram tracks on the deck of the road they share, and builds a bridge for those on their own", () => {
+    const line = (y: number): Point[] => [
+      [0, y],
+      [400, y],
+    ];
+    const build = (road: number) => buildBridges([piece(line(road), { kind: "primary" }), piece(line(2), { kind: "tram" })], valley);
+    const [shared, alone] = [build(0), build(30)];
+    const tram = shared.find((b) => b.kind === "tram")!;
+    expect(tram.carried).toBe(true);
+    expect(new Set(vertices(buildMesh([tram])).map((v) => v.part))).toEqual(new Set(["rail"]));
+    expect(alone.find((b) => b.kind === "tram")!.carried).toBe(false);
+  });
+
+  it("keeps a path beside a road bridge at the height of its deck, without piers", () => {
+    const line = (y: number): Point[] => [
+      [0, y],
+      [400, y],
+    ];
+    const bridges = buildBridges([piece(line(0), { kind: "primary" }), piece(line(8), { kind: "path" })], valley);
+    const [road, path] = (["primary", "path"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
+    expect(path.carried).toBe(true);
+    // Where the two overlap the path wins, rather than flicker with the road.
+    const top = (bridge: typeof road, part: string) => Math.max(...vertices(buildMesh([bridge])).flatMap((v) => (v.part === part ? [v.offset] : [])));
+    expect(top(path, "path")).toBeGreaterThan(top(road, "motorway") + 0.1);
+    path.stations.forEach((s, i) => expect(s.base + s.camber).toBeCloseTo(road.stations[i].base + road.stations[i].camber));
+    expect(Math.min(...vertices(buildMesh([path])).map((v) => v.offset))).toBeGreaterThan(-3);
+  });
+
+  it("lifts a footbridge over flat ground by the stairs that lead up to it", () => {
+    const line = (from: number, to: number): Point[] => [
+      [from, 0],
+      [to, 0],
+    ];
+    const bridges = buildBridges(
+      [piece(line(0, 40), { kind: "path" }), piece(line(-12, 0), { kind: "steps" }), piece(line(40, 52), { kind: "steps" })],
+      () => 0,
+    );
+    const path = bridges.find((b) => b.kind === "path")!;
+    for (const s of path.stations) expect(s.base).toBeCloseTo(4.5);
+    for (const b of bridges.filter((b) => b.kind === "steps")) expect(b.stations.map((s) => s.base).sort((p, q) => p - q)[0]).toBe(0);
+  });
+
   it("leaves out the parapets between two tracks side by side", () => {
     const track = (y: number) =>
       piece(
@@ -381,14 +423,101 @@ describe("buildMesh", () => {
   });
 });
 
+describe("approaches", () => {
+  const bridge = piece([
+    [0, 0],
+    [400, 0],
+  ]);
+  const road = (points: Point[], extra: Partial<Road> = {}): Road => ({ points, width: 11, family: "road", ...extra });
+  const before = road([
+    [-200, 0],
+    [0, 0],
+  ]);
+  const build = (...ways: Road[]) => buildBridges([bridge], valley, undefined, ways)[0];
+
+  it("goes on along the course of the road by a share of its length, down to the ground", () => {
+    const bend = road([
+      [400, 0],
+      [410, 0],
+      [450, 20],
+    ]);
+    const b = build(before, bend);
+    expect(b.approach[0]).toBeCloseTo(32);
+    expect(b.approach[1]).toBeCloseTo(32);
+    expect(b.length).toBeCloseTo(464);
+    expect(b.stations[0].x).toBeCloseTo(-32);
+    expect(b.stations[b.stations.length - 1].y).toBeGreaterThan(5);
+    for (const [s, end] of [
+      [b.stations[0], 0],
+      [b.stations[b.stations.length - 1], b.length],
+    ] as const) {
+      expect(s.base).toBeCloseTo(s.ground);
+      expect(rising(b, end)).toBe(0);
+    }
+    expect(rising(b, 232)).toBe(1);
+  });
+
+  it("ends with the bridge where nothing of its kind continues", () => {
+    expect(build().approach).toEqual([0, 0]);
+    expect(build({ ...before, family: "track" }).approach).toEqual([0, 0]);
+  });
+
+  it("goes on over the edge of a tile right behind the bridge", () => {
+    const scrap = road([
+      [0, 0],
+      [-1, 0],
+    ]);
+    const rest = road([
+      [-1, 0],
+      [-200, 0],
+    ]);
+    expect(build(scrap, rest).approach[0]).toBeCloseTo(32);
+  });
+
+  it("stops at a fork and before a road that crosses", () => {
+    const fork = [
+      road([
+        [0, 0],
+        [-100, 10],
+      ]),
+      road([
+        [0, 0],
+        [-100, -10],
+      ]),
+    ];
+    expect(build(...fork).approach[0]).toBe(0);
+    const cross = road([
+      [-25, -50],
+      [-25, 50],
+    ]);
+    expect(build(before, cross).approach[0]).toBeCloseTo(14);
+  });
+
+  it("puts the end of the deck under the ground", () => {
+    const mesh = vertices(buildMesh([build(before)], []));
+    const tip = mesh.filter((v) => v.x < -31.9 && v.n[2] > 0.9);
+    expect(tip.length).toBeGreaterThan(0);
+    for (const v of tip) expect(v.z).toBeLessThan(100);
+    expect(
+      mesh.every((v) =>
+        Object.values(v)
+          .flat()
+          .every((n) => typeof n === "string" || Number.isFinite(n)),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("kindOf", () => {
   const kinds = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
   it("tells the kind from type and subtype, and only of the kinds asked for", () => {
-    for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary"]) expect(kindOf({ type }, kinds)).toBe(type);
+    for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track"]) expect(kindOf({ type }, kinds)).toBe(type);
     expect(kindOf({ type: "railway", subtype: "rail" }, kinds)).toBe("railway");
     expect(kindOf({ type: "railway", subtype: "subway" }, kinds)).toBe("light_rail");
-    expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBeUndefined();
-    expect(kindOf({ type: "path" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBe("tram");
+    expect(kindOf({ type: "railway", subtype: "miniature" }, kinds)).toBeUndefined();
+    expect(kindOf({ type: "path", subtype: "footway" }, kinds)).toBe("path");
+    expect(kindOf({ type: "path", subtype: "corridor" }, kinds)).toBeUndefined();
     expect(kindOf({ type: "trunk" }, ["motorway"])).toBeUndefined();
   });
 });

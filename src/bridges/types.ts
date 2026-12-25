@@ -1,7 +1,7 @@
 import type { FilterSpecification } from "maplibre-gl";
 
 /** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
-export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail";
+export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail" | "path";
 
 /** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
@@ -18,8 +18,14 @@ export interface BridgeProfile {
   parapet: { height: number; width: number };
   /** Two rails on the deck, this far apart. */
   gauge?: number;
+  /** Whether it goes along with a road bridge where it runs on or right beside one, instead of standing on its own. */
+  shares?: boolean;
   /** The span between two piers grows with the height above the ground, within these limits. */
   span: { min: number; max: number; perHeight: number };
+  /** Thickness of the girder at most; a long span has a thicker one. */
+  depth?: number;
+  /** Higher above the ground than this it hangs between its ends, without piers. */
+  hangsFrom?: number;
   /** Up to this length a bridge gets by without piers. */
   freeSpan: number;
   /** Steepest slope a bridge on flat ground may take to rise above what it crosses. */
@@ -67,6 +73,34 @@ export const BRIDGE_PROFILES = {
   primary: { ...ROAD, width: 10, ramp: { width: 6.5, surface: "ramp" }, surface: "motorway", parapet: { height: 1, width: 0.35 } },
   secondary: { ...ROAD, width: 9, ramp: { width: 6, surface: "ramp" }, surface: "ramp", parapet: { height: 1, width: 0.3 } },
   tertiary: { ...ROAD, width: 8, ramp: { width: 6, surface: "ramp" }, surface: "ramp", parapet: { height: 1, width: 0.3 } },
+  minor: { ...ROAD, width: 6.5, surface: "ramp", parapet: { height: 1, width: 0.25 } },
+  service: { ...ROAD, width: 4.5, surface: "ramp", parapet: { height: 1, width: 0.2 } },
+  track: { ...ROAD, width: 4, surface: "ramp", parapet: { height: 1, width: 0.2 } },
+  tram: { ...RAIL, construction: "girder", width: 4, parapet: { height: 0.6, width: 0.3 }, shares: true },
+  path: {
+    construction: "girder",
+    width: 3,
+    surface: "path",
+    parapet: { height: 1.1, width: 0.15 },
+    shares: true,
+    span: { min: 15, max: 50, perHeight: 1.8 },
+    freeSpan: 25,
+    depth: 0.9,
+    hangsFrom: 30,
+    grade: 0.06,
+    clearance: 4.5,
+  },
+  steps: {
+    construction: "girder",
+    width: 2.5,
+    surface: "path",
+    parapet: { height: 1.1, width: 0.15 },
+    span: { min: 15, max: 50, perHeight: 1.8 },
+    freeSpan: 25,
+    depth: 0.9,
+    grade: 0,
+    clearance: 0,
+  },
 } as const satisfies Record<string, BridgeProfile>;
 
 export type BridgeKind = keyof typeof BRIDGE_PROFILES;
@@ -74,13 +108,19 @@ export type BridgeKind = keyof typeof BRIDGE_PROFILES;
 /** The `type` and, where it takes one, the `subtype`s of a kind in the source layer `road`. */
 const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = {
   motorway: { type: "motorway" },
-  // Trams mostly share the bridge of a road and wait for that one.
   railway: { type: "railway", subtypes: ["rail", "narrow_gauge", "preserved"] },
   light_rail: { type: "railway", subtypes: ["light_rail", "subway"] },
   trunk: { type: "trunk" },
   primary: { type: "primary" },
   secondary: { type: "secondary" },
   tertiary: { type: "tertiary" },
+  minor: { type: "minor" },
+  service: { type: "service" },
+  track: { type: "track" },
+  tram: { type: "railway", subtypes: ["tram"] },
+  path: { type: "path", subtypes: ["path", "footway", "cycleway", "bridleway"] },
+  // Also those on the ground that lead up to a path's bridge, see STAIRS_FILTER.
+  steps: { type: "steps" },
 };
 
 /** The kind of a bridge in the tiles, if it is one of `kinds`. */
@@ -112,6 +152,9 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): Fi
   ] as unknown as FilterSpecification;
 }
 
+/** Steps on the ground; those that end where a path's bridge does lead up to it. */
+export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
+
 /** `bridges_3d.colors`: CSS colours, the defaults match the Summer style and the landmarks' palette. */
 export const BRIDGE_COLORS: Record<BridgePart, string> = {
   structure: "#f0efeb",
@@ -119,6 +162,7 @@ export const BRIDGE_COLORS: Record<BridgePart, string> = {
   ramp: "hsl(225, 30%, 100%)",
   ballast: "#d1ccc2",
   rail: "hsl(45, 35%, 50%)",
+  path: "hsl(225, 15%, 85%)",
 };
 
 /** Metres in a local plane, x to the east, y to the north. */
@@ -133,12 +177,16 @@ export interface BridgePiece {
   layer?: number;
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
+  /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
+  missing?: string;
 }
 
-/** A road or railway on the ground, which piers keep off. */
+/** What runs on the ground: piers keep off it, and bridges go over into it. */
 export interface Road {
   points: Point[];
+  /** 0 for a path, on which piers may stand. */
   width: number;
+  family?: "road" | "track" | "path";
 }
 
 /** Widths (m) of what runs on the ground, by the `type` in the tiles. Piers may stand on what is not here. */
