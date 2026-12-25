@@ -46,21 +46,48 @@ interface Frame {
 }
 
 class MeshBuilder {
-  readonly data: number[] = [];
+  private data = new Float32Array(1 << 16);
+  private length = 0;
 
   /** Two triangles a-b-c-d, lit from the side `out` points to. */
   quad(a: Vertex, b: Vertex, c: Vertex, d: Vertex, out: Vec, part: BridgePart) {
-    const z = (v: Vertex) => v[2] + v[3];
     // The diagonals: unlike two sides they give a normal when one side has no length.
-    const u: Vec = [c[0] - a[0], c[1] - a[1], z(c) - z(a)];
-    const v: Vec = [d[0] - b[0], d[1] - b[1], z(d) - z(b)];
-    let n: Vec = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const length = Math.hypot(...n);
+    const [ux, uy, uz] = [c[0] - a[0], c[1] - a[1], c[2] + c[3] - a[2] - a[3]];
+    const [vx, vy, vz] = [d[0] - b[0], d[1] - b[1], d[2] + d[3] - b[2] - b[3]];
+    const [nx, ny, nz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (length < 1e-6) return;
-    const flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0 ? -1 : 1;
-    n = n.map((k) => (k * flip) / length) as Vec;
+    const scale = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / length;
+    if (this.length + 6 * VERTEX_FLOATS > this.data.length) {
+      const grown = new Float32Array(this.data.length * 2);
+      grown.set(this.data);
+      this.data = grown;
+    }
     const index = BRIDGE_PARTS.indexOf(part);
-    for (const p of [a, b, c, a, c, d]) this.data.push(...p, ...n, index);
+    const { data } = this;
+    const add = (p: Vertex) => {
+      let n = this.length;
+      data[n++] = p[0];
+      data[n++] = p[1];
+      data[n++] = p[2];
+      data[n++] = p[3];
+      data[n++] = nx * scale;
+      data[n++] = ny * scale;
+      data[n++] = nz * scale;
+      data[n++] = index;
+      this.length = n;
+    };
+    add(a);
+    add(b);
+    add(c);
+    add(a);
+    add(c);
+    add(d);
+  }
+
+  /** The vertices so far. */
+  result(): Float32Array {
+    return this.data.slice(0, this.length);
   }
 }
 
@@ -297,11 +324,11 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
         if (end !== undefined && bridge.abutment[end]) continue;
         let place = (bridge.length * i) / spans;
         let f = at(place);
-        const placed = [...piers.near(f.x, f.y)];
+        const placed = piers.near(f.x, f.y);
         // A junction is the end of several bridges, its pier stands once.
         if (end !== undefined) {
           const { x, y } = f;
-          if ([...junctions.near(x, y)].some((p) => Math.hypot(p[0] - x, p[1] - y) < 3)) continue;
+          if (junctions.near(x, y).some((p) => Math.hypot(p[0] - x, p[1] - y) < 3)) continue;
           junctions.add(x, y, [x, y]);
         }
         const reach = (bridge.length / spans) * 0.4;
@@ -339,5 +366,5 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = []): Float32Array {
     if (bridge.abutment[0]) block(mesh, at(0), [0, deep], half - 0.1, -SLAB);
     if (bridge.abutment[1]) block(mesh, at(bridge.length), [-deep, 0], half - 0.1, -SLAB);
   }
-  return new Float32Array(mesh.data);
+  return mesh.result();
 }

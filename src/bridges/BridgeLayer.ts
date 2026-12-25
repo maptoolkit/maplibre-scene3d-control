@@ -1,13 +1,14 @@
 import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { BRIDGE_PARTS, buildMesh, VERTEX_FLOATS } from "./mesh";
-import { buildBridges } from "./network";
+import { buildBridges, Grid, SNAP_M } from "./network";
 import {
   BRIDGE_COLORS,
   bridgeFilter,
   kindOf,
   RAMP_WIDTH,
   ROAD_WIDTHS,
+  STAIRS_FILTER,
   type BridgeKind,
   type BridgePart,
   type BridgePiece,
@@ -17,6 +18,8 @@ import {
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
+/** A slow device waits this many times as long as the last rebuild took, so that the map stays usable while tiles load. */
+const REBUILD_PAUSE = 4;
 
 /** Size of a cell of the decks' memory in mercator units (10 m at the equator) and how many cells it holds at most. */
 const MEMORY_CELL = 2.5e-7;
@@ -264,11 +267,22 @@ export class BridgeLayer implements CustomLayerInterface {
     if (e.sourceId === this.options.source || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
   };
 
+  /** How long the last rebuild took (ms). */
+  private took = 0;
+  /** The terrain heights the last build asked for, where and what (NaN: none), and whether it could remember its decks. */
+  private asked: { at: LngLat; height: number }[] = [];
+  private remembered = false;
+
   private schedule = () => {
-    this.timer ??= setTimeout(() => {
-      this.timer = undefined;
-      this.rebuild();
-    }, REBUILD_MS);
+    this.timer ??= setTimeout(
+      () => {
+        this.timer = undefined;
+        const start = performance.now();
+        this.rebuild();
+        this.took = performance.now() - start;
+      },
+      Math.max(REBUILD_MS, this.took * REBUILD_PAUSE),
+    );
   };
 
   /** Build the bridges of the tiles loaded now; nothing to do when neither they nor the terrain changed. */
@@ -284,10 +298,18 @@ export class BridgeLayer implements CustomLayerInterface {
     };
     const pieces = this.pieces(map, origin, scale, toLocal);
     // The key is in mercator, the origin moves with the map.
-    const heights: number[] = [];
+    const at = (p: Point) => `${Math.round((origin.x + p[0] * scale) * 1e8)},${Math.round((origin.y - p[1] * scale) * 1e8)}`;
+    const key = pieces.map((p) => `${p.kind}${p.open}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
+    const loaded = map.areTilesLoaded();
+    const rounded = (h: number | undefined) => (h === undefined ? NaN : Math.round(h * 10));
+    if (key === this.key && (this.remembered || !loaded) && this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))) return;
+    this.key = key;
+    this.remembered = loaded;
+    this.asked = [];
     const ground = (x: number, y: number) => {
-      const h = elevation(map, new MercatorCoordinate(origin.x + x * scale, origin.y - y * scale).toLngLat());
-      heights.push(h === undefined ? NaN : Math.round(h * 10));
+      const at = new MercatorCoordinate(origin.x + x * scale, origin.y - y * scale).toLngLat();
+      const h = elevation(map, at);
+      this.asked.push({ at, height: rounded(h) });
       return h === undefined ? undefined : h / exaggeration;
     };
     // Decks whose both ends were in view keep their height when the map moves on and an end goes out of it.
@@ -306,12 +328,7 @@ export class BridgeLayer implements CustomLayerInterface {
     const bridges = buildBridges(pieces, ground, recall);
     if (this.decks.size > MEMORY_MAX) this.decks.clear();
     // Not from coarse terrain or half of an interchange while tiles still load.
-    if (map.areTilesLoaded())
-      for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
-    const at = (p: Point) => `${Math.round((origin.x + p[0] * scale) * 1e8)},${Math.round((origin.y - p[1] * scale) * 1e8)}`;
-    const key = `${pieces.map((p) => `${p.kind}${p.open}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";")}|${heights.join()}`;
-    if (key === this.key) return;
-    this.key = key;
+    if (loaded) for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
     const mesh = buildMesh(bridges, this.roads(map, toLocal));
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
@@ -355,12 +372,12 @@ export class BridgeLayer implements CustomLayerInterface {
       for (let d = 0; z - d >= 0; d++) if (loaded.has(`${z - d}/${x >> d}/${y >> d}`)) return true;
       return within.has(`${z}/${x}/${y}`);
     };
+    const query = (filter: FilterSpecification) => map.querySourceFeatures(source, { sourceLayer, filter }) as TileFeature[];
     const pieces: BridgePiece[] = [];
-    for (const feature of map.querySourceFeatures(source, { sourceLayer, filter: this.filter }) as TileFeature[]) {
-      const { geometry, properties, tile } = feature;
+    const add = ({ geometry, properties, tile }: TileFeature, wanted: (points: Point[]) => boolean = () => true) => {
       const lines = geometry.type === "LineString" ? [geometry.coordinates] : geometry.type === "MultiLineString" ? geometry.coordinates : [];
       const kind = kindOf(properties, kinds);
-      if (!kind || !lines.length) continue;
+      if (!kind || !lines.length) return;
       const ramp = properties?.ramp === 1;
       const layer = Number(properties?.layer ?? 0);
       let box: [number, number, number, number] | undefined;
@@ -368,7 +385,7 @@ export class BridgeLayer implements CustomLayerInterface {
         // A coarser tile still there while its children load: the coarser one alone, or the bridge would double.
         let covered = false;
         for (let d = 1; d <= tile.z; d++) covered ||= loaded.has(`${tile.z - d}/${tile.x >> d}/${tile.y >> d}`);
-        if (covered) continue;
+        if (covered) return;
         const size = 1 / 2 ** tile.z / scale;
         const x0 = -origin.x / scale + tile.x * size;
         const y1 = origin.y / scale - tile.y * size;
@@ -376,6 +393,7 @@ export class BridgeLayer implements CustomLayerInterface {
       }
       for (const line of lines) {
         const points = line.map(toLocal);
+        if (!wanted(points)) continue;
         if (!box || !tile) {
           pieces.push({ points, kind, ramp, layer });
           continue;
@@ -395,6 +413,15 @@ export class BridgeLayer implements CustomLayerInterface {
         for (const { points: part, cut } of clipLine(points, box))
           pieces.push({ points: part, kind, ramp, layer, open: [cut[0] && open(part[0]), cut[1] && open(part[part.length - 1])] });
       }
+    };
+    for (const feature of query(this.filter)) add(feature);
+    // The stairs up to a path's bridge are not part of it in the data.
+    if (kinds.includes("path") && kinds.includes("steps")) {
+      const ends = new Grid<Point>(SNAP_M);
+      for (const { kind, points } of pieces) if (kind === "path") for (const p of [points[0], points[points.length - 1]]) ends.add(...p, p);
+      const atEnd = (p: Point) => ends.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < SNAP_M);
+      const stairs = query(["all", [">=", ["zoom"], tileZoom], STAIRS_FILTER] as unknown as FilterSpecification);
+      for (const feature of stairs) add(feature, (points) => atEnd(points[0]) !== atEnd(points[points.length - 1]));
     }
     return pieces;
   }

@@ -1,7 +1,7 @@
 import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type Ground, type Point } from "./types";
 
 /** Ends this close (m) are the same point: tile coordinates are rounded, differently on both sides of a tile edge. */
-const SNAP_M = 1.5;
+export const SNAP_M = 1.5;
 /** Distance (m) between two stations along a bridge. */
 const STATION_M = 8;
 /** A bridge over another one: from deck to deck (m). */
@@ -18,6 +18,10 @@ const MAX_GRADE = 0.06;
 const STEEPEST = 0.12;
 /** Gap (m) between the deck of a road and a path that still belongs to its bridge. */
 const BESIDE_DECK_M = 4;
+/** Steps rise by at most this per m, and up to the clearance over flat ground. */
+const STEPS_GRADE = 0.5;
+/** Where the terrain differs by this much (m) between the ends of steps, it explains them. */
+const STEPS_ON_SLOPE_M = 2;
 /** How little a ramp bends the bridge it joins. */
 const RAMP_WEIGHT = 1e-3;
 /** The deck stays this far (m) above the terrain between its ends. */
@@ -72,18 +76,28 @@ const lengthOf = (points: Point[]) => points.reduce((sum, p, i) => (i ? sum + di
 
 /** Finds things by place: `near` gives everything added within one cell around a point. */
 export class Grid<T> {
-  private readonly cells = new Map<string, T[]>();
+  private readonly cells = new Map<number, T[]>();
   constructor(private readonly size: number) {}
   add(x: number, y: number, item: T) {
-    const key = `${Math.floor(x / this.size)},${Math.floor(y / this.size)}`;
+    const key = this.key(Math.floor(x / this.size), Math.floor(y / this.size));
     const cell = this.cells.get(key);
     if (cell) cell.push(item);
     else this.cells.set(key, [item]);
   }
-  *near(x: number, y: number): Generator<T> {
+  /** One number per cell: a string per lookup would cost more than all the rest. */
+  private key(cx: number, cy: number) {
+    return cx * 0x4000000 + cy;
+  }
+  near(x: number, y: number): T[] {
     const cx = Math.floor(x / this.size);
     const cy = Math.floor(y / this.size);
-    for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) yield* this.cells.get(`${i},${j}`) ?? [];
+    const found: T[] = [];
+    for (let i = cx - 1; i <= cx + 1; i++)
+      for (let j = cy - 1; j <= cy + 1; j++) {
+        const cell = this.cells.get(this.key(i, j));
+        if (cell) for (const item of cell) found.push(item);
+      }
+    return found;
   }
 }
 
@@ -213,7 +227,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   const lengths = live.map((e) => lengthOf(e.points));
   const links = nodes.map(() => [] as { to: number; weight: number }[]);
   live.forEach((e, i) => {
-    const weight = (e.ramp ? RAMP_WEIGHT : 1) / Math.max(lengths[i], 1);
+    const weight = (e.ramp || e.kind === "steps" ? RAMP_WEIGHT : 1) / Math.max(lengths[i], 1);
     links[e.nodes[0]].push({ to: e.nodes[1], weight });
     links[e.nodes[1]].push({ to: e.nodes[0], weight });
   });
@@ -225,6 +239,31 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     return node.open || groundAt[n] === undefined ? recall(kindAt.get(n)!, ...node.point) : groundAt[n];
   });
   const least = groundAt.map((g) => (g ?? -1e4) + DECK_ABOVE_GROUND_M);
+  // A path that passes under another bridge stays down.
+  const passesUnder = (path: Edge) =>
+    live.some(
+      (other) =>
+        familyOf(other.kind) !== "path" &&
+        other.points.some(
+          (d, j) =>
+            j > 0 &&
+            path.points.some((b, i) => {
+              if (!i || path.layers[i - 1] >= other.layers[j - 1]) return false;
+              const [p, q, r, s] = [path.points[i - 1], b, other.points[j - 1], d].map(([x, y]) => ({ x, y }));
+              return crossing(p, q, r, s) !== undefined;
+            }),
+        ),
+    );
+  // Stairs up to a path's bridge: over flat ground they tell how high it is, as far as their length allows.
+  live.forEach((e, i) => {
+    if (e.kind !== "steps") return;
+    for (const [low, high] of [e.nodes, [e.nodes[1], e.nodes[0]]]) {
+      const [from, to] = [groundAt[low], groundAt[high]];
+      if (links[low].length !== 1 || links[high].length < 2 || from === undefined || to === undefined || Math.abs(from - to) > STEPS_ON_SLOPE_M) continue;
+      if (live.some((path) => path.kind === "path" && path.nodes.includes(high) && passesUnder(path))) continue;
+      least[high] = Math.max(least[high], from + Math.min(BRIDGE_PROFILES.path.clearance, lengths[i] * STEPS_GRADE));
+    }
+  });
   let { heights, settled } = solveHeights(links, given, least);
 
   const bridges = live.map((edge, i): Bridge => {
@@ -342,6 +381,9 @@ function solveHeights(links: { to: number; weight: number }[][], given: (number 
   return { heights, settled };
 }
 
+/** Roads and tracks do not rise for a path below them, whose height is the less certain one. */
+const yields = (below: Bridge, above: Bridge) => familyOf(below.kind) === "path" && familyOf(above.kind) !== "path";
+
 /** Heights that crossings ask of the stations of a bridge that had its deck before the one it crosses. */
 type Floors = Map<Bridge, number[]>;
 
@@ -383,7 +425,7 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
         seen.add(other);
         const [c, d] = [other.bridge.stations[other.i - 1], other.bridge.stations[other.i]];
         const t = crossing(a, b, c, d);
-        if (t === undefined || b.layer <= d.layer) continue;
+        if (t === undefined || b.layer <= d.layer || yields(other.bridge, bridge)) continue;
         // Where the two part from each other they touch, but do not cross.
         if (nodes.some((n, end) => (end ? bridge.length - b.at : a.at) < TOUCH_M && startsAt(stations[end ? last : 0], n, other))) continue;
         const need = c.base + (d.base - c.base) * t + STACK_M;
@@ -473,7 +515,7 @@ function shapeDecks(bridges: Bridge[], ends: [number, number][], heights: number
       const [a, b] = [stations[k - 1], stations[k]];
       for (const { bridge: over, i, ends: overEnds } of done.near((a.x + b.x) / 2, (a.y + b.y) / 2)) {
         const [c, d] = [over.stations[i - 1], over.stations[i]];
-        if (b.layer >= d.layer || nodes.some((n) => overEnds.includes(n))) continue;
+        if (b.layer >= d.layer || yields(bridge, over) || nodes.some((n) => overEnds.includes(n))) continue;
         const t = crossing(a, b, c, d);
         if (t === undefined) continue;
         const gap = c.base + (d.base - c.base) * t - Math.max(a.base, b.base);

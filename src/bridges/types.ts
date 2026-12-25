@@ -90,6 +90,17 @@ export const BRIDGE_PROFILES = {
     grade: 0.06,
     clearance: 4.5,
   },
+  steps: {
+    construction: "girder",
+    width: 2.5,
+    surface: "path",
+    parapet: { height: 1.1, width: 0.15 },
+    span: { min: 15, max: 50, perHeight: 1.8 },
+    freeSpan: 25,
+    depth: 0.9,
+    grade: 0,
+    clearance: 0,
+  },
 } as const satisfies Record<string, BridgeProfile>;
 
 export type BridgeKind = keyof typeof BRIDGE_PROFILES;
@@ -108,6 +119,8 @@ const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = 
   track: { type: "track" },
   tram: { type: "railway", subtypes: ["tram"] },
   path: { type: "path", subtypes: ["path", "footway", "cycleway", "bridleway"] },
+  // Also those on the ground that lead up to a path's bridge, see STAIRS_FILTER.
+  steps: { type: "steps" },
 };
 
 /** The kind of a bridge in the tiles, if it is one of `kinds`. */
@@ -138,6 +151,9 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): Fi
     ],
   ] as unknown as FilterSpecification;
 }
+
+/** Steps on the ground; those that end where a path's bridge does lead up to it. */
+export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
 
 /** `bridges_3d.colors`: CSS colours, the defaults match the Summer style and the landmarks' palette. */
 export const BRIDGE_COLORS: Record<BridgePart, string> = {

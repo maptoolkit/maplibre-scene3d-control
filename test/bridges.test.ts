@@ -390,6 +390,20 @@ describe("buildMesh", () => {
     expect(Math.min(...vertices(buildMesh([path])).map((v) => v.offset))).toBeGreaterThan(-3);
   });
 
+  it("lifts a footbridge over flat ground by the stairs that lead up to it", () => {
+    const line = (from: number, to: number): Point[] => [
+      [from, 0],
+      [to, 0],
+    ];
+    const bridges = buildBridges(
+      [piece(line(0, 40), { kind: "path" }), piece(line(-12, 0), { kind: "steps" }), piece(line(40, 52), { kind: "steps" })],
+      () => 0,
+    );
+    const path = bridges.find((b) => b.kind === "path")!;
+    for (const s of path.stations) expect(s.base).toBeCloseTo(4.5);
+    for (const b of bridges.filter((b) => b.kind === "steps")) expect(b.stations.map((s) => s.base).sort((p, q) => p - q)[0]).toBe(0);
+  });
+
   it("leaves out the parapets between two tracks side by side", () => {
     const track = (y: number) =>
       piece(
