@@ -479,6 +479,44 @@ describe("buildMesh", () => {
     expect(sides).toEqual(new Set([-3, 7]));
     expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
   });
+
+  describe("a sidewalk beside a road", () => {
+    const line = (y: number, extra: Partial<BridgePiece>) =>
+      piece(
+        [
+          [0, y],
+          [400, y],
+        ],
+        extra,
+      );
+    const mesh = (y: number, half?: number) =>
+      vertices(
+        buildMesh(buildBridges([line(0, { kind: "primary" }), line(y, { kind: "path" })], valley), [], ({ kind }) =>
+          kind === "primary" && half ? { half, index: 0 } : undefined,
+        ),
+      );
+    const parapets = (y: number, half?: number) =>
+      [
+        ...new Set(
+          mesh(y, half)
+            .filter((v) => v.offset > 1)
+            .map((v) => (v.y > 0.5 * y ? "path" : "road") + Math.sign(v.y - (v.y > 0.5 * y ? y : 0))),
+        ),
+      ].sort();
+
+    it("has no parapet towards it, however narrow the style draws the road", () => {
+      for (const half of [undefined, 5, 2.5]) expect(parapets(7, half)).toEqual(["path1", "road-1"]);
+    });
+
+    it("keeps it where the two are apart", () => {
+      expect(parapets(12, 2.5)).toEqual(["path-1", "path1", "road-1", "road1"]);
+    });
+
+    it("is joined to the road by a slab under its surface", () => {
+      const inGap = (half: number) => mesh(7, half).filter(({ y, part, offset }) => part === "structure" && offset > 0 && y > 1 && y < half - 0.5);
+      expect(inGap(2.5).length).toBeGreaterThan(0);
+    });
+  });
 });
 
 describe("approaches", () => {
