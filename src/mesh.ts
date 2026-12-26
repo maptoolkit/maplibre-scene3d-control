@@ -1,8 +1,11 @@
-/** Floats per vertex: x, y, base (scales with the terrain's exaggeration), offset (does not), normal, part. */
-export const VERTEX_FLOATS = 8;
+/**
+ * Floats per vertex: x, y, base (scales with the terrain's exaggeration), offset (does not), normal, part, and how it
+ * moves when what it belongs to gets a metre wider to each side: x, y, which width.
+ */
+export const VERTEX_FLOATS = 11;
 
 /** A vertex before it has a normal: `z` in two parts, see VERTEX_FLOATS. */
-export type Vertex = [x: number, y: number, base: number, offset: number];
+export type Vertex = [x: number, y: number, base: number, offset: number, growX?: number, growY?: number, width?: number];
 export type Vec = [number, number, number];
 
 export class MeshBuilder<Part extends string> {
@@ -38,6 +41,9 @@ export class MeshBuilder<Part extends string> {
       data[n++] = ny * scale;
       data[n++] = nz * scale;
       data[n++] = index;
+      data[n++] = p[4] ?? 0;
+      data[n++] = p[5] ?? 0;
+      data[n++] = p[6] ?? 0;
       this.length = n;
     };
     add(a);

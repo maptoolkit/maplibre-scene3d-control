@@ -55,13 +55,18 @@ export interface Scope {
 /** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
 export type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[];
 
+/** How many widths that change with the zoom a mesh may have. */
+export const WIDTHS_MAX = 32;
+
 const vertexShader = (parts: number) => `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec3 a_normal;
 in float a_part;
+in vec3 a_grow; // the way it moves as its line gets wider, which width
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec3 u_colors[${parts}];
+uniform float u_wider[${WIDTHS_MAX}]; // by how much (m) more than in the vertices
 uniform vec3 u_lightpos;
 uniform vec3 u_lightcolor;
 uniform float u_lightintensity;
@@ -73,7 +78,8 @@ void main() {
   float directional = clamp(dot(vec3(-a_normal.xy, a_normal.z), u_lightpos), 0.0, 1.0);
   directional = mix(1.0 - u_lightintensity, max(1.0 - luminance + u_lightintensity, 1.0), directional);
   v_color = clamp((color + 0.03) * directional * u_lightcolor, mix(vec3(0.0), vec3(0.3), 1.0 - u_lightcolor), vec3(1.0));
-  gl_Position = u_matrix * vec4(a_position.xy, a_position.z * u_exaggeration + a_position.w, 1.0);
+  vec2 at = a_position.xy + a_grow.xy * u_wider[int(a_grow.z + 0.5)];
+  gl_Position = u_matrix * vec4(at, a_position.z * u_exaggeration + a_position.w, 1.0);
 }`;
 const FRAGMENT = `#version 300 es
 precision mediump float;
@@ -182,6 +188,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array;
   /** After a build, and also when there was nothing to build: other tiles may have loaded. */
   protected settle?(scope: Scope, built: boolean): void;
+  /** By how much (m) each of the mesh's widths is larger at a zoom than it was built. */
+  protected wider?(zoom: number, latitude: number, globalState: Record<string, unknown>): Float32Array;
   /** Another terrain: what was remembered of the old one no longer holds. */
   protected abstract forget(): void;
 
@@ -211,6 +219,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       ["a_position", 4, 0],
       ["a_normal", 3, 4],
       ["a_part", 1, 7],
+      ["a_grow", 3, 8],
     ] as const) {
       const location = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(location);
@@ -275,6 +284,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform3fv(uniform("u_colors"), this.colors);
+    gl.uniform1fv(uniform("u_wider"), this.wider?.(map.getZoom(), this.origin.toLngLat().lat, map.getGlobalState?.() ?? {}) ?? new Float32Array(WIDTHS_MAX));
     const light = map.getLight() as { anchor?: string; position?: [number, number, number]; color?: string; intensity?: number };
     const [r, azimuth, polar] = light.position ?? [1.15, 210, 30];
     // The light's angle runs clockwise from north; with the viewport as its anchor it turns with the map.

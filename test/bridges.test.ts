@@ -258,6 +258,30 @@ describe("buildBridges", () => {
     ]);
   });
 
+  it("gives bridges that meet at their end an end of their own where a road on the ground goes on", () => {
+    const pieces = [
+      piece([
+        [0, 0],
+        [200, 0],
+      ]),
+      piece([
+        [200, 0],
+        [60, 140],
+      ]),
+    ];
+    const way: Road = {
+      points: [
+        [200, 0],
+        [400, 0],
+      ],
+      width: 6,
+      family: "road",
+    };
+    const ends = (ways: Road[]) => buildBridges(pieces, valley, undefined, ways).flatMap((b) => b.abutment);
+    expect(ends([]).filter(Boolean)).toHaveLength(2);
+    expect(ends([way]).filter(Boolean)).toHaveLength(4);
+  });
+
   it("takes a remembered height where a line is cut, and tells when it had to guess", () => {
     const cut = [
       piece(
@@ -381,7 +405,11 @@ describe("buildMesh", () => {
     const tram = shared.find((b) => b.kind === "tram")!;
     expect(tram.carried).toBe(true);
     // No deck of its own: only the style's line on that of the road.
-    expect(vertices(buildMesh([tram]))).toHaveLength(0);
+    const ballast = (half: number) =>
+      vertices(buildMesh(shared, [], ({ kind }) => (kind === "primary" ? { half, index: 0 } : undefined))).filter(({ part }) => part === "ballast");
+    expect(ballast(5)).toHaveLength(0);
+    // Zoomed in, the style draws the road too narrow for them.
+    expect(ballast(2).length).toBeGreaterThan(0);
     expect(alone.find((b) => b.kind === "tram")!.carried).toBe(false);
   });
 
@@ -412,6 +440,29 @@ describe("buildMesh", () => {
     const path = bridges.find((b) => b.kind === "path")!;
     for (const s of path.stations) expect(s.base).toBeCloseTo(4.5);
     for (const b of bridges.filter((b) => b.kind === "steps")) expect(b.stations.map((s) => s.base).sort((p, q) => p - q)[0]).toBe(0);
+  });
+
+  it("makes a road's deck as wide as the style draws the road, and tells how it grows", () => {
+    const bridges = buildBridges(
+      [
+        piece([
+          [0, 0],
+          [400, 0],
+        ]),
+      ],
+      valley,
+    );
+    const mesh = buildMesh(bridges, [], () => ({ half: 3, index: 2 }));
+    const all = vertices(mesh);
+    const surface = all.filter(({ part }) => part === "motorway");
+    expect(new Set(surface.map(({ y }) => Math.round(Math.abs(y) * 100) / 100))).toEqual(new Set([3]));
+    expect(Math.max(...all.map(({ y }) => y))).toBeCloseTo(3.4); // and the parapet
+    all.forEach(({ y }, i) => {
+      const [growX, growY, width] = mesh.subarray(i * VERTEX_FLOATS + 8, (i + 1) * VERTEX_FLOATS);
+      expect(width).toBe(2);
+      expect(growX).toBeCloseTo(0);
+      expect(growY).toBeCloseTo(Math.max(-1, Math.min(1, y / 3)));
+    });
   });
 
   it("leaves out the parapets between two tracks side by side", () => {
