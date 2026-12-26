@@ -1,9 +1,10 @@
+import { featureFilter } from "@maplibre/maplibre-gl-style-spec";
 import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/MeshLayer";
 import { buildMesh, BRIDGE_PARTS } from "../src/bridges/mesh";
 import { VERTEX_FLOATS } from "../src/mesh";
 import { buildBridges, rising } from "../src/bridges/network";
-import { BRIDGE_PROFILES, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
+import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
 const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
@@ -296,6 +297,148 @@ describe("buildBridges", () => {
     const [bridge] = buildBridges(cut, valley, () => 110);
     expect(bridge.settled).toBe(true);
     expect(bridge.stations[bridge.stations.length - 1].base).toBeCloseTo(110);
+  });
+
+  describe("on flat ground", () => {
+    const heights = (bridge: { stations: { base: number; camber: number }[] }) => bridge.stations.map((s) => s.base + s.camber);
+
+    it("keeps a bridge whose ends are both out of view clear of the water, all along", () => {
+      const cut = piece(
+        [
+          [0, 0],
+          [3000, 0],
+        ],
+        { open: [true, true] },
+      );
+      const [bridge] = buildBridges([cut], () => 0);
+      expect(Math.min(...heights(bridge))).toBeGreaterThan(5);
+      expect(Math.max(...heights(bridge)) - Math.min(...heights(bridge))).toBeLessThan(0.5);
+    });
+
+    it("tells a height that is only a guess, which no arches go with", () => {
+      const line = (extra: Partial<BridgePiece>) => [
+        piece(
+          [
+            [0, 0],
+            [200, 0],
+          ],
+          { kind: "railway", ...extra },
+        ),
+      ];
+      expect(buildBridges(line({ open: [true, true] }), () => 0)[0].assumed).toBe(true);
+      expect(buildBridges(line({ open: [false, true] }), valley)[0].assumed).toBe(false);
+    });
+
+    it("hangs the lower deck of such a bridge above the water too", () => {
+      const cut = (y: number, extra: Partial<BridgePiece>) =>
+        piece(
+          [
+            [0, y],
+            [3000, y],
+          ],
+          { open: [true, true], ...extra },
+        );
+      const bridges = buildBridges([cut(0, { kind: "railway", layer: 1 }), cut(1, { layer: 4 })], () => 0);
+      for (const bridge of bridges) expect(Math.min(...heights(bridge))).toBeGreaterThan(3);
+    });
+
+    it("rises over a road where the bridge forks, and comes down to its ends gently", () => {
+      const bridges = buildBridges(
+        [
+          piece([
+            [0, 0],
+            [500, 0],
+          ]),
+          piece([
+            [500, 0],
+            [1000, 60],
+          ]),
+          piece([
+            [500, 0],
+            [1000, -60],
+          ]),
+        ],
+        () => 0,
+        undefined,
+        [
+          {
+            points: [
+              [450, -80],
+              [450, 80],
+            ],
+            width: 11,
+            family: "road",
+          },
+        ],
+      );
+      const near = bridges.flatMap((b) => b.stations.filter((s) => Math.hypot(s.x - 450, s.y) < 15).map((s) => s.base + s.camber));
+      expect(Math.max(...near)).toBeGreaterThan(4);
+      for (const b of bridges)
+        heights(b).forEach((h, i, all) => {
+          if (i) expect(Math.abs(h - all[i - 1]) / (b.stations[i].at - b.stations[i - 1].at)).toBeLessThan(0.065);
+        });
+    });
+
+    it("does not stack tracks that meet at a switch, whatever layers they carry", () => {
+      const tracks = [
+        piece(
+          [
+            [0, 0],
+            [600, 0],
+          ],
+          { kind: "railway", layer: 1, open: [true, true] },
+        ),
+        // Leaves the first at x = 200 and crosses the third.
+        piece(
+          [
+            [200, 0],
+            [400, 12],
+          ],
+          { kind: "railway", layer: 3 },
+        ),
+        piece(
+          [
+            [0, 8],
+            [600, 8],
+          ],
+          { kind: "railway", layer: 2, open: [true, true] },
+        ),
+        piece(
+          [
+            [400, 12],
+            [440, 8],
+          ],
+          { kind: "railway", layer: 3 },
+        ),
+      ];
+      for (const bridge of buildBridges(tracks, () => 0)) expect(Math.max(...heights(bridge))).toBeLessThan(11);
+    });
+
+    it("raises a bridge for a crossing only near it", () => {
+      const bridges = buildBridges(
+        [
+          piece(
+            [
+              [0, 0],
+              [4000, 0],
+            ],
+            { layer: 2, open: [true, true] },
+          ),
+          piece(
+            [
+              [500, -300],
+              [500, 300],
+            ],
+            { layer: 1, open: [true, true] },
+          ),
+        ],
+        () => 0,
+      );
+      const long = bridges.find((b) => b.length > 1000)!;
+      const at = (x: number) => heights(long)[long.stations.findIndex((s) => Math.abs(s.x - x) < 15)];
+      expect(at(500) - at(3500)).toBeGreaterThan(1);
+      expect(Math.abs(at(2000) - at(3500))).toBeLessThan(1);
+    });
   });
 
   it("copes with terrain that has not loaded", () => {
@@ -689,6 +832,16 @@ describe("approaches", () => {
           .every((n) => typeof n === "string" || Number.isFinite(n)),
       ),
     ).toBe(true);
+  });
+});
+
+describe("bridgeFilter", () => {
+  it("takes the kinds of long bridges from tiles one zoom coarser", () => {
+    const { filter } = featureFilter(bridgeFilter(["motorway", "railway", "minor"], 14, true), "filter");
+    const taken = (type: string, zoom: number) => filter({ zoom } as never, { type: 2, properties: { type, subtype: "rail", crossing: "bridge" } } as never);
+    expect([12, 13, 14].map((zoom) => taken("motorway", zoom))).toEqual([false, true, true]);
+    expect([12, 13, 14].map((zoom) => taken("railway", zoom))).toEqual([false, true, true]);
+    expect([12, 13, 14].map((zoom) => taken("minor", zoom))).toEqual([false, false, true]);
   });
 });
 

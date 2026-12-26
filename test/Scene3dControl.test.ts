@@ -86,6 +86,10 @@ function createMap({ metadata = { [SCENE3D_METADATA_KEY]: SCENE } as Record<stri
       listeners.get("pitch")?.forEach((f) => f());
     },
     getZoom: () => zoom,
+    setZoom: (z: number) => {
+      zoom = z;
+      listeners.get("zoomend")?.forEach((f) => f());
+    },
     getTerrain: () => terrain,
     // Like MapLibre: fires `terrain` on every call, also with the same options.
     setTerrain: (t: { source: string; exaggeration?: number } | null) => {
@@ -762,6 +766,21 @@ describe("Scene3dControl", () => {
       expect(filterOf(map, "motorway")).toEqual(own);
     });
 
+    it("leaves the bridges of the coarser tiles to the style where the map is zoomed out", () => {
+      const { map } = setup();
+      map.setTerrain({ source: "dem" });
+      const near = filterOf(map, "motorway");
+      expect(JSON.stringify(near)).toContain('[">=",["zoom"],13]');
+      map.setZoom(12.5);
+      expect(filterOf(map, "motorway")?.[1]).toEqual(own);
+      expect(filterOf(map, "motorway")).toHaveLength(3);
+      expect(JSON.stringify(filterOf(map, "motorway"))).not.toContain('[">=",["zoom"],13]');
+      map.setZoom(15);
+      expect(filterOf(map, "motorway")).toEqual(near);
+      map.setTerrain(null);
+      expect(filterOf(map, "motorway")).toEqual(own);
+    });
+
     it("takes the outlines of bridges off the ground as well, and no other area", () => {
       const { map, control } = setup();
       const area = ["==", ["get", "type"], "bridge"];
@@ -770,7 +789,7 @@ describe("Scene3dControl", () => {
       map.addLayer({ id: "square", type: "fill", source: "mtk", "source-layer": "road", filter: own }, "road_label");
       control.setEnabled(true);
       map.setTerrain({ source: "dem" });
-      expect(filterOf(map, "bridge_area")).toEqual(["all", area, ["!", ["all", [">=", ["zoom"], 14], area]]]);
+      expect(filterOf(map, "bridge_area")).toEqual(["all", area, ["!", ["all", [">=", ["zoom"], 13], area]]]);
       expect(filterOf(map, "square")).toEqual(own);
       map.setTerrain(null);
       expect(filterOf(map, "bridge_area")).toEqual(area);
@@ -873,7 +892,7 @@ describe("Scene3dControl", () => {
         expect(copies(map)).toEqual(["scene3d-bridges_3d:blocker", "scene3d-bridges_3d:arrow", "scene3d-bridges_3d:name"]);
         expect(map.ids().indexOf("scene3d-bridges_3d:blocker")).toBe(map.ids().indexOf("name") + 1);
         const name = map.getLayer("scene3d-bridges_3d:name")!;
-        expect(name).toMatchObject({ source: "scene3d-deck_labels", minzoom: 14 });
+        expect(name).toMatchObject({ source: "scene3d-deck_labels", minzoom: 13 });
         expect(name["source-layer"]).toBeUndefined();
         expect(name.layout).toEqual({
           "symbol-placement": "line-center",
