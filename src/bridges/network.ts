@@ -18,7 +18,7 @@ const MAX_GRADE = 0.06;
 /** The steepest a bridge gets off an abutment to clear what it crosses (m per m); beyond that it passes too low. */
 const STEEPEST = 0.12;
 /** Gap (m) between the deck of a road and a path that still belongs to its bridge. */
-const BESIDE_DECK_M = 4;
+export const BESIDE_DECK_M = 4;
 /** Over water or nothing at all the deck rises only this much (m per m) towards its clearance: nothing would pass under a hump. */
 const LEVEL_GRADE = 0.015;
 /** Steps rise by at most this per m, and up to the clearance over flat ground. */
