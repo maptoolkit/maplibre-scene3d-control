@@ -18,6 +18,8 @@ import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type Tunn
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
+import { GroundLines } from "./groundLines";
+import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
 
@@ -373,6 +375,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** The symbols for the decks of the bridges, and the layers that draw them: copies of the style's with other heights. */
   private deckLabels = NO_LABELS;
   private labelLayers: string[] = [];
+  /** The ways on the ground that the decks of the bridges take over beyond their ends. */
+  private groundLines?: GroundLines;
   /** The style's line layers (and those with arrows or the outlines of bridges) that leave out what is drawn in 3D. */
   private replacedLines: { id: string; without: unknown[] }[] = [];
   /** The style's own lines per source layer, for what is drawn in 3D as the style draws it. */
@@ -558,6 +562,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     else if (
       this.native.some((id) => !map.getLayer(id)) ||
       [...this.copies, ...this.labelLayers].some((id) => !map.getLayer(id)) ||
+      this.groundLines?.intact === false ||
       (usesBuildingsSource(this.scene) && !map.getSource(this.sourceId()))
     )
       this.restoreNative();
@@ -691,6 +696,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.native = [];
       this.copies = [];
       this.removeDeckLabels();
+      this.groundLines?.remove();
       // The new style brought its own values for the layers we adjust (the diff put them back); remember those.
       this.adjusted.clear();
       // Under the 3D layers with the same position again, as in a full build.
@@ -788,13 +794,27 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private addTerrainLayers(scene: Scene3dManifest) {
     const { bridges_3d, lifts_3d, tunnels_3d } = scene;
     const prefix = this.options.idPrefix;
+    // The same for bridges and tunnels, unless they come from different roads: the ground is that of the bridges then.
+    const roads = bridges_3d ? bridgesOf(scene) : tunnels_3d ? tunnelsOf(scene) : undefined;
+    const takeover = roads && new Takeover((cut) => this.groundLines?.set(cut));
+    if (roads) this.groundLines = new GroundLines(this.map!, prefix, roads.source, roads.sourceLayer, () => this.lineLayersOf(roads), this.linesOf(roads));
+    const takeoverOf = ({ source, sourceLayer }: { source: string; sourceLayer: string }) =>
+      source === roads?.source && sourceLayer === roads.sourceLayer ? takeover : undefined;
     if (tunnels_3d) {
       const options = tunnelsOf(scene);
       const { opacity, colors } = tunnels_3d;
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
       this.addTerrainLayer(position, options, "tunnels", tunnelFilter(options.kinds, options.tileZoom), () => {
-        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, lines: this.linesOf(options), models: tunnels_3d.models, opacity, colors });
+        return new TunnelLayer({
+          id: `${prefix}tunnels_3d`,
+          ...options,
+          lines: this.linesOf(options),
+          takeover: takeoverOf(options),
+          models: tunnels_3d.models,
+          opacity,
+          colors,
+        });
       });
     }
     if (bridges_3d) {
@@ -805,6 +825,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           id: `${prefix}bridges_3d`,
           ...options,
           ...labels,
+          takeover: takeoverOf(options),
           lines: this.linesOf(options),
           models: bridges_3d.models,
           colors: bridges_3d.colors,
@@ -852,18 +873,29 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       const known = this.styleLines.get(name);
       if (known && !this.staleLines.has(name)) return known.lines;
       const map = this.map!;
-      const layers = map.getStyle().layers.flatMap((layer) => {
-        if (layer.type !== "line" || layer.source !== source || layer["source-layer"] !== sourceLayer || layer.id.startsWith(this.options.idPrefix)) return [];
-        const adjusted = this.adjusted.get(`filter|${layer.id}|`);
-        const filter = (adjusted ? adjusted.value : layer.filter) as FilterSpecification | undefined;
-        return isLegacyFilter(filter) ? [] : [{ ...layer, filter }];
-      });
+      const layers = this.lineLayersOf({ source, sourceLayer });
       const key = JSON.stringify(layers);
-      const lines = known?.key === key ? known.lines : new StyleLines(layers as LineLayerSpecification[], map.getGlobalState?.() ?? {});
+      const lines = known?.key === key ? known.lines : new StyleLines(layers, map.getGlobalState?.() ?? {});
       this.styleLines.set(name, { key, lines });
       this.staleLines.delete(name);
       return lines;
     };
+  }
+
+  private lineLayersOf({ source, sourceLayer }: { source: string; sourceLayer: string }): LineLayerSpecification[] {
+    return this.map!.getStyle().layers.flatMap((layer) => {
+      if (layer.type !== "line" || layer.source !== source || layer["source-layer"] !== sourceLayer || layer.id.startsWith(this.options.idPrefix)) return [];
+      const adjusted = this.adjusted.get(`filter|${layer.id}|`);
+      const filter = (adjusted ? adjusted.value : layer.filter) as FilterSpecification | undefined;
+      if (isLegacyFilter(filter)) return [];
+      const own = { ...layer, filter } as LineLayerSpecification;
+      const opacity = layer.paint?.["line-opacity"];
+      const without = this.groundLines ? this.groundLines.ownOpacity(layer.id, opacity) : opacity;
+      if (without === opacity) return [own];
+      const paint = { ...layer.paint, "line-opacity": without };
+      if (without === undefined) delete paint["line-opacity"];
+      return [{ ...own, paint: paint as LineLayerSpecification["paint"] }];
+    });
   }
 
   /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
@@ -917,6 +949,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         this.replacedLines.push({ id, without });
       }
       this.addDeckLabels();
+      this.groundLines?.apply();
     } finally {
       this.building = building;
     }
@@ -934,6 +967,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       }
       this.replacedLines = [];
       this.removeDeckLabels();
+      this.groundLines?.remove();
     } finally {
       this.building = building;
     }
@@ -1026,6 +1060,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       if (map) {
         for (const { layer } of this.terrainLayers) this.removeLayer(layer);
         this.removeDeckLabels();
+        if (this.styleReady()) this.groundLines?.remove();
+        else this.groundLines?.stop();
         for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
         if (map.getSource(this.sourceId()) && this.styleReady()) map.removeSource(this.sourceId());
         if (restore && this.styleReady()) {
@@ -1044,6 +1080,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.terrainLayers = [];
       this.replacedLines = [];
       this.styleLines.clear();
+      this.groundLines = undefined;
       this.deckLabels = NO_LABELS;
       this.scene = null;
       this.sourceOk = false;

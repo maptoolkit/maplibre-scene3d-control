@@ -1,7 +1,7 @@
 import type { Ground } from "../bridges/types";
 import { kindOf } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
-import { RoadLayer } from "../RoadLayer";
+import { RoadLayer, type Takeover } from "../RoadLayer";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
 import { buildTunnels } from "./tunnels";
@@ -13,6 +13,8 @@ export interface TunnelLayerOptions extends TileOptions {
   colors?: Partial<Record<TunnelPart, string>>;
   /** Of the lines under the ground, on top of the style's own. */
   opacity?: number;
+  /** Gets the ways on the ground that would climb the slope above a tunnel's mouth. */
+  takeover?: Takeover;
 }
 
 /**
@@ -22,10 +24,12 @@ export interface TunnelLayerOptions extends TileOptions {
 export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected readonly buried = true;
   protected readonly ribbonOpacity: number;
+  protected readonly takeover?: Takeover;
 
   constructor(private readonly options: TunnelLayerOptions) {
     super(options.id, options, { parts: TUNNEL_PARTS, defaults: TUNNEL_COLORS, colors: options.colors });
     this.ribbonOpacity = options.opacity ?? 1;
+    this.takeover = options.takeover;
   }
 
   protected keyOf({ kind }: TunnelPiece) {
@@ -47,6 +51,8 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Float32Array {
     const tunnels = buildTunnels(pieces, ground, this.recall(scope), pieces.length ? this.ways(scope) : []);
     this.remember(scope, tunnels);
+    // A portal has room for the end of the road.
+    this.taken = this.options.models === false ? tunnels.flatMap(({ mouths }) => mouths).map((line) => line.map(scope.toMercator)) : [];
     const looks = looksAlong(pieces);
     this.ribbons = tunnels.map(({ kind, stations }) => {
       const sides = sidesOf(stations);

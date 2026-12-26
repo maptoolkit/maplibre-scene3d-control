@@ -27,6 +27,8 @@ const STEPS_GRADE = 0.5;
 const STEPS_ON_SLOPE_M = 2;
 /** How little a ramp bends the bridge it joins. */
 const RAMP_WEIGHT = 1e-3;
+/** Bridges that leave a common end like this (cosine) run side by side. */
+const SAME_WAY = 0.9;
 /** Over this length (m) behind the approach the deck gets to its full distance from the terrain. */
 const RISE_M = 10;
 /** The deck stays this far (m) above the terrain between its ends. */
@@ -213,6 +215,23 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     });
     edges.push({ points, layers: points.slice(1).map(() => layer ?? 0), kind, ramp: !!ramp, nodes: ends });
   }
+
+  // Bridges side by side that meet at their end, as tracks at a switch: each has an end of its own, or neither would go on to the bank.
+  nodes.forEach((node, n) => {
+    if (node.edges.size < 2 || node.open || ringEnds.has(n)) return;
+    const away = [...node.edges].map((i) => {
+      const { points, nodes } = edges[i]!;
+      const [a, b] = nodes[0] === n ? points : [points[points.length - 1], points[points.length - 2]];
+      const d = distance(a, b) || 1;
+      return [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
+    });
+    if (away.some(([x, y]) => x * away[0][0] + y * away[0][1] < SAME_WAY)) return;
+    for (const i of [...node.edges].slice(1)) {
+      node.edges.delete(i);
+      const { nodes: own } = edges[i]!;
+      own[own[0] === n ? 0 : 1] = nodes.push({ ...node, edges: new Set([i]) }) - 1;
+    }
+  });
 
   // Two pieces of the same kind that only meet each other are one bridge.
   nodes.forEach((node, n) => {

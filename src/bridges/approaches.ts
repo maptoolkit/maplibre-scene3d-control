@@ -7,6 +7,8 @@ const SHORTEST = 8;
 const LONGEST = 40;
 /** The way ahead is looked at for this far (m). */
 export const SIGHT = 64;
+/** Ways that share a point of the data are this close (m) in the tiles, which round it. */
+const SAME_M = 0.25;
 /** Less room than this (m) before the next junction is not worth it. */
 const LEAST = 3;
 /** Ends this close (m), such as those of tracks and carriageways side by side, go on equally far. */
@@ -14,6 +16,9 @@ const ROW_M = 16;
 /** The way that goes on turns by less than this at a joint (cosine), and at a junction by less than that. */
 const AHEAD = 0.7;
 const STRAIGHT_ON = 0.9;
+
+/** Ways this parallel (cosine) run side by side. */
+const BESIDE = 0.98;
 
 /** Distance (m) between the heights read along the way. */
 const STEP = 2;
@@ -147,7 +152,10 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
     let free: number | undefined;
     while (length < SIGHT) {
       const p = line[line.length - 1];
-      const near = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
+      const around = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
+      // Tracks that close in on each other before a switch: its own, not the one beside it.
+      const own = around.filter((t) => distance(t.p, p) < SAME_M);
+      const near = own.length ? own : around;
       // The edge of a tile right at a joint leaves a scrap of the way with both of its ends here: on to what follows it.
       const scraps = near.filter((t, i) => near.findIndex(({ way }) => way === t.way) < i).map(({ way }) => way);
       for (const way of scraps) chain.add(way);
@@ -191,6 +199,9 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
         if (chain.has(s.way) || s.way.family === "path") continue;
         const t = crossing(s.a, s.b, a, b);
         if (t !== undefined) room = Math.min(room, start + d * t - (width + s.way.width) / 2);
+        // A track that begins beside this one and runs along it does not join here.
+        const beside = unit(s.a, s.b);
+        if (Math.abs(beside[0] * (b[0] - a[0]) + beside[1] * (b[1] - a[1])) > BESIDE * d) continue;
         for (const tip of [s.way.points[0], s.way.points[s.way.points.length - 1]]) {
           if (distance(tip, s.a) > 0.01 && distance(tip, s.b) > 0.01) continue;
           const hit = closest(tip, a, b);

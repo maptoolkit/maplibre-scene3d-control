@@ -1,6 +1,7 @@
 import type { FilterSpecification } from "maplibre-gl";
 import type { Scope, TileOptions } from "../MeshLayer";
-import { RoadLayer } from "../RoadLayer";
+import { overhangs } from "../groundLines";
+import { RoadLayer, type Takeover } from "../RoadLayer";
 import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
 import { looksAlong } from "../styleLines";
 import { BRIDGE_PARTS, buildMesh, deckRibbon } from "./mesh";
@@ -16,13 +17,17 @@ export interface BridgeLayerOptions extends TileOptions {
   /** Source layer of the roads' names; with `onLabels` the symbols for the decks are worked out on every build. */
   labelLayer?: string;
   onLabels?: (labels: DeckLabels) => void;
+  /** Gets the ways on the ground that decks take over beyond their bridges. */
+  takeover?: Takeover;
 }
 
 /** Draws the bridges of a vector source's roads as generic 3D bridges over the map's terrain. */
 export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   constructor(private readonly options: BridgeLayerOptions) {
     super(options.id, options, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
+    this.takeover = options.takeover;
   }
+  protected readonly takeover?: Takeover;
 
   protected keyOf({ kind }: BridgePiece) {
     return kind;
@@ -33,6 +38,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const bridges = buildBridges(pieces, ground, this.recall(scope), ways);
     this.remember(scope, bridges);
     this.label(bridges, pieces, scope);
+    this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
     // A road is the surface of its deck; tracks and paths are the lines of the style on theirs. Without decks all are lines.
     const bare = this.options.models === false;
     const lined = bridges.filter(({ kind }) => bare || familyOf(kind) !== "road");
