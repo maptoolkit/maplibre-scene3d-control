@@ -195,6 +195,8 @@ export interface Road {
   /** 0 for a path, on which piers may stand. */
   width: number;
   family?: "road" | "track" | "path";
+  /** What the tiles say of it, and the zoom of the tile. */
+  look?: { properties: Record<string, unknown>; tileZoom: number };
 }
 
 /** Widths (m) of what runs on the ground, by the `type` in the tiles. Piers may stand on what is not here. */

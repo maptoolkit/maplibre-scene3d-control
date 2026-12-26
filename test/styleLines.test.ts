@@ -145,4 +145,67 @@ describe("ribbons", () => {
     );
     expect(looks.map((l) => l?.properties.name)).toEqual(["a", "a", "a", "b", "b"]);
   });
+
+  it("take the routes of the ground they go on along", () => {
+    const run = (kind: string, from: number, to: number, y: number, properties: object) => {
+      const points: Point[] = [
+        [from, y],
+        [to, y],
+      ];
+      return { kind, points, ...look({ ...properties }) };
+    };
+    const stations = [-20, 0, 60, 80].map((x) => ({ x, y: 0 }));
+    const ground = [
+      run("road", -100, 0, 0, { type: "minor", walking_network: "lwn" }),
+      run("road", 60, 200, 0, { type: "minor", name: "B" }),
+      run("path", -100, 200, 0, { type: "path", walking_network: "iwn" }),
+    ];
+    const looks = looksAlong([run("minor", 0, 60, 0, { type: "minor", crossing: "bridge", walking_network: "nwn" })], ground)("minor", stations, "road");
+    expect(looks.map((l) => l?.properties)).toEqual([
+      { type: "minor", crossing: "bridge", walking_network: "lwn" },
+      { type: "minor", crossing: "bridge", walking_network: "nwn" },
+      { type: "minor", crossing: "bridge" },
+    ]);
+  });
+});
+
+describe("routes on a road's deck", () => {
+  const hasRoute = (key: string) => ["has", key];
+  const STYLE = [
+    layer("glow", isType("minor"), { "line-color": "#ffffff", "line-width": 90, "line-blur": 80 }),
+    layer("hiking", hasRoute("walking_network"), { "line-color": "#ff0000", "line-width": 40 }),
+    layer("casing", isType("minor"), { "line-color": "#0000ff", "line-width": 2, "line-gap-width": 20 }),
+    layer("road", isType("minor"), { "line-color": "#ffffff", "line-width": 20 }),
+    layer("cycling", hasRoute("cycling_network"), { "line-color": "#8800ff", "line-width": 10 }),
+  ];
+  const layersOf = (properties: Record<string, unknown>) => {
+    const lines = new StyleLines(STYLE);
+    return lines.routesOf(look(properties)).map((line) => lines.orderOf(line));
+  };
+
+  it("are drawn with what the style has over them, but for the edges of the road", () => {
+    expect(layersOf({ type: "minor", walking_network: "lwn" })).toEqual([1, 3]);
+    expect(layersOf({ type: "minor", cycling_network: "icn" })).toEqual([4]);
+    expect(layersOf({ type: "minor", walking_network: "lwn", cycling_network: "icn" })).toEqual([1, 3, 4]);
+  });
+
+  it("are only looked for in a style that has some", () => {
+    expect(new StyleLines(STYLE).hasRoutes).toBe(true);
+    expect(new StyleLines(LAYERS).hasRoutes).toBe(false);
+  });
+
+  it("are not there for a road without one", () => {
+    expect(layersOf({ type: "minor", name: "A" })).toEqual([]);
+  });
+
+  it("know the widest of their lines, to fit onto the deck together", () => {
+    const lines = new StyleLines(STYLE);
+    const rows = lines.linesOf(look({ type: "minor", walking_network: "lwn" }));
+    const table = lines.table(14, 0);
+    for (const row of rows) expect(table[row * TEXELS * 4 + 15] / metres(14)).toBeCloseTo(20); // half of 40 px, not the glow
+    const points = [0, 100].map((x, i) => ({ x, y: 0, side: [0, 1] as Point, at: i * 100, base: 0, offset: 0 }));
+    const vertices = buildRibbons([{ points, looks: [look({ type: "minor", walking_network: "lwn" })], reach: 3, routes: true }], lines);
+    expect(vertices.length).toBe(2 * 6 * RIBBON_FLOATS);
+    expect(vertices[11]).toBe(1);
+  });
 });
