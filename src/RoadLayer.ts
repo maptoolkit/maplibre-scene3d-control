@@ -128,7 +128,8 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
       const type = String(properties?.type);
       const width = type === "path" ? 0 : properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[type];
       const family = type === "path" ? "path" : type === "railway" ? "track" : "road";
-      return cut(feature).map(({ points }): Road => ({ points, width, family }));
+      const look = this.lookOf(feature);
+      return cut(feature).map(({ points }): Road => ({ points, width, family, look }));
     });
   }
 }

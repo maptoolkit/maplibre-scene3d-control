@@ -39,13 +39,18 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     this.remember(scope, bridges);
     this.label(bridges, pieces, scope);
     this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
-    // A road is the surface of its deck; tracks and paths are the lines of the style on theirs. Without decks all are lines.
+    // A road is the surface of its deck; tracks and paths are the lines of the style on theirs. With the routes along the road as lines on top. Without decks all are lines.
     const bare = this.options.models === false;
-    const lined = bridges.filter(({ kind }) => bare || familyOf(kind) !== "road");
-    const looks = lined.length
-      ? looksAlong(pieces.map(({ points, kind, properties = {}, tileZoom = this.options.tileZoom }) => ({ points, kind, properties, tileZoom })))
-      : () => [];
-    this.ribbons = lined.map((bridge) => deckRibbon(bridge, looks(bridge.kind, bridge.stations), bare));
+    const hasRoutes = this.options.lines?.().hasRoutes ?? false;
+    const looks = looksAlong(
+      pieces.map(({ points, kind, properties = {}, tileZoom = this.options.tileZoom }) => ({ points, kind, properties, tileZoom })),
+      (hasRoutes ? ways : []).flatMap(({ points, family, look }) => (family && look ? [{ points, kind: family, ...look }] : [])),
+    );
+    this.ribbons = bridges.flatMap((bridge) => {
+      const family = familyOf(bridge.kind);
+      const routes = !bare && family === "road";
+      return routes && !hasRoutes ? [] : [{ ...deckRibbon(bridge, looks(bridge.kind, bridge.stations, family), bare), routes }];
+    });
     return buildMesh(
       bare ? [] : bridges,
       ways.filter((way) => way.width > 0),

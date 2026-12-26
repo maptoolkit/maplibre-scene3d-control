@@ -3,7 +3,7 @@ import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec4 a_line; // to the side (2), along, side
-in vec3 a_look; // row of the table, reach on a deck (0: none, -1: turned to the viewer), rise per metre
+in vec4 a_look; // row of the table, reach on a deck (0: none, -1: turned to the viewer), rise per metre, 1 to fit into the reach
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform highp sampler2D u_table;
@@ -20,6 +20,7 @@ void main() {
   v_dashes = texelFetch(u_table, ivec2(2, row), 0);
   v_more = texelFetch(u_table, ivec2(3, row), 0);
   v_reach = a_look.y;
+  if (a_look.w > 0.5 && v_more.w > v_reach) v_shape *= v_reach / v_more.w;
   bool hidden = v_color.a == 0.0 || (v_reach > 0.0 && v_more.z > 0.5);
   float across = v_shape.x * 1.15 + 0.1; // some room for the smooth edge
   v_at = vec2(a_line.z, across * a_line.w);
@@ -120,7 +121,7 @@ export class RibbonRenderer {
     for (const [name, size, offset] of [
       ["a_position", 4, 0],
       ["a_line", 4, 4],
-      ["a_look", 3, 8],
+      ["a_look", 4, 8],
     ] as const) {
       const location = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(location);

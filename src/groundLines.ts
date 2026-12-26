@@ -1,7 +1,7 @@
 import type { GeoJSONSource, LineLayerSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { closest, Grid, type Bridge } from "./bridges/network";
 import type { Point } from "./bridges/types";
-import type { StyleLines } from "./styleLines";
+import { isRouteLayer, type StyleLines } from "./styleLines";
 
 /** What of a way on the ground lies this close (m) to a deck and in its direction (cosine) is the same way. */
 const ON_WAY_M = 1.6;
@@ -221,6 +221,8 @@ export class GroundLines {
       const copy = { ...layer, id: this.copyOf(layer.id), source: this.id };
       delete copy["source-layer"];
       if (!copy.filter) delete copy.filter;
+      // The round end of a wide route would lie across its road, where that goes over onto the deck.
+      if (isRouteLayer(layer)) copy.layout = { ...layer.layout, "line-cap": "butt" };
       map.addLayer(copy, order[order.indexOf(layer.id) + 1]);
       map.setPaintProperty(layer.id, "line-opacity", ours as never);
       this.opacity.set(layer.id, { own, ours: JSON.stringify(ours) });
