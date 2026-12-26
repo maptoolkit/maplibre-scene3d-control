@@ -772,6 +772,21 @@ describe("Scene3dControl", () => {
       expect(map.ids()).not.toContain("scene3d-lifts_3d");
     });
 
+    it("takes the tunnels out of the lines too, and puts theirs where the buildings go", () => {
+      const { map, control } = setup({
+        ...SCENE_WITH_BRIDGES,
+        tunnels_3d: { types: ["motorway"] },
+        gltf: [],
+        building_3d: { position: "place_label" },
+      } as never);
+      expect(map.ids()[map.ids().indexOf("scene3d-tunnels_3d") + 1]).toBe("place_label");
+      map.setTerrain({ source: "dem" });
+      expect(JSON.stringify(filterOf(map, "motorway")?.[2])).toContain('"tunnel"');
+      control.setEnabled(false);
+      expect(filterOf(map, "motorway")).toEqual(own);
+      expect(map.ids()).not.toContain("scene3d-tunnels_3d");
+    });
+
     describe("labels", () => {
       const spacing = ["interpolate", ["linear"], ["zoom"], 10, 100, 19, 600];
       const withLabels = () => {

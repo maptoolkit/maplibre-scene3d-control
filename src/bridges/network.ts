@@ -165,7 +165,7 @@ function splitAtJunctions(pieces: BridgePiece[]): BridgePiece[] {
 }
 
 /** The least height over `min` that is nowhere concave upwards: a string pulled tight over the ground between two ends. */
-function tightOver(at: number[], min: number[]): number[] {
+export function tightOver(at: number[], min: number[]): number[] {
   const hull: number[] = [];
   for (let i = 0; i < at.length; i++) {
     while (hull.length > 1) {
