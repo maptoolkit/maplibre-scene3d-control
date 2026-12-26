@@ -1,5 +1,12 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.13.1
+
+### Patch Changes
+
+- ce9251a: Bridges: the deck of a road is as wide as the style draws the road on the ground, at every zoom and with its edges, instead of a fixed width in metres. The deck and the line on the ground now overlap where they meet, which closes the gaps at the ends of the bridges.
+- 9d492b8: Bridges: no parapets between a road and the paths right beside it, and no gap; the outer sides keep theirs.
+
 ## 0.13.0
 
 ### Minor Changes
