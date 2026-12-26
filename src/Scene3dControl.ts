@@ -12,6 +12,8 @@ import type {
   SymbolLayerSpecification,
 } from "maplibre-gl";
 import { BridgeLayer } from "./bridges/BridgeLayer";
+import { TunnelLayer } from "./tunnels/TunnelLayer";
+import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
@@ -146,6 +148,25 @@ export interface Scene3dManifest {
     /** CSS colours that replace the defaults. */
     colors?: Partial<Record<LiftPart, string>>;
   };
+  /**
+   * The style's tunnels under the ground while the map has terrain, instead of their lines on top of it: a portal where
+   * the road runs into a slope, and between the portals a faint line that shines through the ground.
+   */
+  tunnels_3d?: {
+    position?: Scene3dPosition;
+    source?: string;
+    "source-layer"?: string;
+    /** The kinds to build, values of the tiles' `type`; all but `"path"` when missing. Service roads always keep their lines on the ground. */
+    types?: TunnelKind[];
+    /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14). */
+    tile_zoom?: number;
+    /** The line under the ground (default `"solid"`); `"none"` leaves only the portals. */
+    line?: "dashed" | "solid" | "none";
+    /** Opacity of that line (default 0.35). */
+    opacity?: number;
+    /** CSS colours that replace the defaults. */
+    colors?: Partial<Record<TunnelPart, string>>;
+  };
   /** @deprecated The name of `building_extruded` before 0.8.0, still read when `building_extruded` is missing. */
   lod1?: Scene3dManifest["building_extruded"];
   /** @deprecated The name of `building_3d` before 0.8.0, still read when `building_3d` is missing. */
@@ -244,6 +265,11 @@ function liftsOf(scene: Scene3dManifest) {
   const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
 }
+/** `tunnels_3d` with its defaults. */
+function tunnelsOf(scene: Scene3dManifest) {
+  const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_TUNNELS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
+  return { source, sourceLayer, tileZoom, kinds: TUNNEL_KINDS.filter((k) => types.includes(k)) };
+}
 /** `symbol-height-offset`, which puts symbols onto a deck, came with MapLibre GL JS 6.6. */
 const hasSymbolHeight = () => {
   const [major, minor] = getVersion().split(".").map(Number);
@@ -314,7 +340,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private generation = 0;
   private warned = new Set<string>();
   /** The bridges and lifts, and which of the style's lines each of them replaces. */
-  private terrainLayers: { layer: BridgeLayer | LiftLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] = [];
+  private terrainLayers: { layer: BridgeLayer | LiftLayer | TunnelLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] = [];
   /** The symbols for the decks of the bridges, and the layers that draw them: copies of the style's with other heights. */
   private deckLabels = NO_LABELS;
   private labelLayers: string[] = [];
@@ -720,8 +746,17 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   // ---------------------------------------------------------------- bridges and lifts
 
   private addTerrainLayers(scene: Scene3dManifest) {
-    const { bridges_3d, lifts_3d } = scene;
+    const { bridges_3d, lifts_3d, tunnels_3d } = scene;
     const prefix = this.options.idPrefix;
+    if (tunnels_3d) {
+      const options = tunnelsOf(scene);
+      const { line, opacity, colors } = tunnels_3d;
+      // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
+      const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
+      this.addTerrainLayer(position, options, "tunnels", tunnelFilter(options.kinds, options.tileZoom), () => {
+        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, line, opacity, colors });
+      });
+    }
     if (bridges_3d) {
       const options = bridgesOf(scene);
       this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
@@ -743,7 +778,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     { kinds, source, sourceLayer }: { kinds: string[]; source: string; sourceLayer: string },
     what: string,
     filter: FilterSpecification,
-    create: () => BridgeLayer | LiftLayer,
+    create: () => BridgeLayer | LiftLayer | TunnelLayer,
   ) {
     const map = this.map!;
     if (!kinds.length) return;
@@ -766,7 +801,12 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
   private notIn3D({ type, source, "source-layer": sourceLayer }: SourceLayerSpecification): unknown[] | undefined {
     const filters = this.terrainLayers
-      .filter((l) => l.source === source && l.sourceLayer === sourceLayer && (type === "line" || (l.layer instanceof BridgeLayer && hasSymbolHeight())))
+      .filter(
+        (l) =>
+          l.source === source &&
+          l.sourceLayer === sourceLayer &&
+          (type === "line" || l.layer instanceof TunnelLayer || (l.layer instanceof BridgeLayer && hasSymbolHeight())),
+      )
       .map((l) => l.filter);
     return filters.length ? ["!", filters.length > 1 ? ["any", ...filters] : filters[0]] : undefined;
   }

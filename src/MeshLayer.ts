@@ -72,8 +72,9 @@ void main() {
 const FRAGMENT = `#version 300 es
 precision mediump float;
 in vec3 v_color;
+uniform float u_opacity;
 out vec4 color;
-void main() { color = vec4(v_color, 1.0); }`;
+void main() { color = vec4(v_color, 1.0) * u_opacity; }`;
 
 /**
  * The terrain's height, exaggeration included, or undefined where its data has not loaded: queryTerrainElevation says 0
@@ -148,6 +149,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private buffer?: WebGLBuffer;
   private colors = new Float32Array(0);
   private count = 0;
+  /** The last vertices of the mesh, drawn only where something hides them: what runs under the ground shines through. */
+  protected buried = 0;
+  protected buriedOpacity = 1;
   private key = "";
   /** The vertices are metres around this point. */
   private origin = new MercatorCoordinate(0, 0);
@@ -248,7 +252,20 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniform1f(uniform("u_lightintensity"), light.intensity ?? 0.5);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.vao!);
-    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+    const solid = this.count - this.buried;
+    if (this.buried) {
+      gl.uniform1f(uniform("u_opacity"), this.buriedOpacity);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthFunc(gl.GREATER);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, solid, this.buried);
+      gl.depthMask(true);
+      gl.depthFunc(gl.LEQUAL);
+    }
+    // After them, so that they do not shine through what stands in the open.
+    gl.uniform1f(uniform("u_opacity"), 1);
+    gl.drawArrays(gl.TRIANGLES, 0, solid);
     gl.bindVertexArray(null);
   }
 

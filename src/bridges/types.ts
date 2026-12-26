@@ -134,6 +134,16 @@ export function kindOf(properties: Record<string, unknown> | null, kinds: readon
   });
 }
 
+/** The features of these kinds. */
+export const ofKinds = (kinds: readonly BridgeKind[]) => [
+  "any",
+  ...kinds.map((k) => {
+    const { type, subtypes } = BRIDGE_TYPES[k];
+    const isType = ["==", ["get", "type"], type];
+    return subtypes ? ["all", isType, ["in", ["get", "subtype"], ["literal", subtypes]]] : isType;
+  }),
+];
+
 /**
  * The bridges of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. A
  * bridge under a landmark (`landmark` = 1, as on the labels) is left to the landmark.
@@ -144,14 +154,7 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): Fi
     [">=", ["zoom"], tileZoom],
     ["==", ["get", "crossing"], "bridge"],
     ["!=", ["get", "landmark"], 1],
-    [
-      "any",
-      ...kinds.map((k) => {
-        const { type, subtypes } = BRIDGE_TYPES[k];
-        const isType = ["==", ["get", "type"], type];
-        return subtypes ? ["all", isType, ["in", ["get", "subtype"], ["literal", subtypes]]] : isType;
-      }),
-    ],
+    ofKinds(kinds),
   ] as unknown as FilterSpecification;
 }
 

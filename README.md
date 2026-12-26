@@ -187,6 +187,28 @@ bridges_3d: {
 - The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck low, until the map has shown them once.
 - **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
 
+### Tunnels (`tunnels_3d`)
+
+With terrain on, the map drapes a tunnel over the mountain it runs through. `tunnels_3d` takes it from there: a portal where the road runs into a slope, and between the portals a faint line at the height of the road that shines through the ground.
+
+```js
+tunnels_3d: {
+  position: "road_label",        // default: with the trees, else the buildings, so that both cover the lines
+  source: "mtk",                 // the default; a vector source of the style
+  "source-layer": "road",        // the default
+  types: ["motorway", "railway"], // the kinds to build; all but "path" when missing
+  tile_zoom: 14,                 // the default: tunnels in coarser tiles stay lines on the ground
+  line: "solid",                 // the default; "dashed", or "none" for the portals alone
+  opacity: 0.35,                 // of the line, the default
+  colors: { portal: "#e4e2dc", mouth: "#5d6170", motorway: "hsl(225, 40%, 55%)", road: "hsl(225, 18%, 55%)", rail: "hsl(45, 45%, 40%)", path: "hsl(225, 12%, 55%)" },
+}
+```
+
+- **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`. Pedestrian subways (`path`) are only built when `types` names them. Service roads never are, most of their tunnels being the lanes of a car park; both keep the style's lines.
+- **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A tunnel whose other end has not been in view goes on level.
+- **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none.
+- The style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
+
 ### Aerial lifts (`lifts_3d`)
 
 With terrain on, `lifts_3d` draws the style's aerial lifts as ropes that span the terrain, on pylons and with what hangs on them, instead of lines on the ground. It works like `bridges_3d` and only reads the tiles the map has loaded.
