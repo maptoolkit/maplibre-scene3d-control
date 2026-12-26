@@ -29,6 +29,8 @@ export interface Tunnel {
   ramp: boolean;
   stations: TunnelStation[];
   portals: Portal[];
+  /** The ways in front of its ends, up the slope it goes into, from their round caps on. */
+  mouths: Point[][];
   /** Both ends are known: its heights hold when one of them goes out of view. */
   settled: boolean;
 }
@@ -108,6 +110,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
   );
   /** How far (m) a portal stands in front of the tunnel's end. */
   const moved = new Map<number, number>();
+  const mouths = new Map<number, Point[]>();
   // The rise of the terrain in front of the mouth goes into the portal.
   for (const line of lines)
     line.nodes.forEach((n, end) => {
@@ -121,6 +124,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       moved.set(n, s);
       if (!s) return;
       const foot = out(s);
+      mouths.set(n, [at, out(s + widthOf(line) / 2)]);
       line.points = end ? [...points, foot] : [foot, ...points];
       line.layers = end ? [...line.layers, line.layers[line.layers.length - 1]] : [line.layers[0], ...line.layers];
       nodes[n].point = foot;
@@ -194,7 +198,14 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       );
       return portal ? [portal] : [];
     });
-    return { kind: line.kind, ramp: line.ramp, stations: along, portals, settled: line.nodes.every((n) => settled[n]) };
+    return {
+      kind: line.kind,
+      ramp: line.ramp,
+      stations: along,
+      portals,
+      mouths: line.nodes.flatMap((n) => (mouths.has(n) ? [mouths.get(n)!] : [])),
+      settled: line.nodes.every((n) => settled[n]),
+    };
   });
 }
 

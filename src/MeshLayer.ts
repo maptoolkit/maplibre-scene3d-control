@@ -53,7 +53,7 @@ export interface Scope {
 }
 
 /** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
-type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[];
+export type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[];
 
 const vertexShader = (parts: number) => `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
@@ -180,6 +180,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** What tells a piece from another one in the same place. */
   protected abstract keyOf(piece: P): string;
   protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array;
+  /** After a build, and also when there was nothing to build: other tiles may have loaded. */
+  protected settle?(scope: Scope, built: boolean): void;
   /** Another terrain: what was remembered of the old one no longer holds. */
   protected abstract forget(): void;
 
@@ -361,8 +363,10 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       lines === this.lines &&
       (this.remembered || !loaded) &&
       this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))
-    )
+    ) {
+      this.settle?.(scope, false);
       return;
+    }
     this.key = key;
     this.remembered = loaded;
     this.asked = [];
@@ -377,6 +381,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.terrain = terrain;
     this.lines = lines;
     const mesh = this.build(pieces, ground, scope);
+    this.settle?.(scope, true);
     if (lines) this.ribbonRenderer!.set(buildRibbons(this.ribbons, lines), lines);
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
@@ -386,10 +391,10 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     map.triggerRepaint();
   }
 
-  protected query({ map }: Scope, filter: FilterSpecification, sourceLayer = this.tiles.sourceLayer): TileFeature[] {
+  protected query({ map }: Scope, filter: FilterSpecification, sourceLayer = this.tiles.sourceLayer, anyZoom = false): TileFeature[] {
     return map.querySourceFeatures(this.tiles.source, {
       sourceLayer,
-      filter: ["all", [">=", ["zoom"], this.tiles.tileZoom], filter] as unknown as FilterSpecification,
+      filter: (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification,
     });
   }
 

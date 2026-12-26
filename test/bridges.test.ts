@@ -482,6 +482,39 @@ describe("approaches", () => {
     expect(build(scrap, rest).approach[0]).toBeCloseTo(32);
   });
 
+  it("takes both tracks on that close in on each other at the end of their bridges", () => {
+    const track = (points: Point[]): Road => ({ points, width: 5, family: "track" });
+    const rails = [
+      piece(
+        [
+          [0, 0],
+          [400, 0],
+        ],
+        { kind: "railway" },
+      ),
+      piece(
+        [
+          [0, 0.6],
+          [400, 20],
+        ],
+        { kind: "railway" },
+      ),
+    ];
+    const ways = [
+      track([
+        [0, 0],
+        [-200, 0],
+      ]),
+      track([
+        [0, 0.6],
+        [-200, 10.6],
+      ]),
+    ];
+    const bridges = buildBridges(rails, valley, undefined, ways);
+    expect(bridges).toHaveLength(2);
+    for (const b of bridges) expect(b.approach[0]).toBeGreaterThan(8);
+  });
+
   it("stops at a fork and before a road that crosses", () => {
     const fork = [
       road([

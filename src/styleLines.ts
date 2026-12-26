@@ -50,6 +50,7 @@ function compile(name: Name, value: unknown): Evaluate {
 }
 
 interface Drawn {
+  id: string;
   matches: (look: Look) => boolean;
   evaluate: Record<Name, Evaluate>;
   minzoom: number;
@@ -84,10 +85,11 @@ export class StyleLines {
     const keys = new Set<string>();
     const drawn = layers.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
     this.usesState = JSON.stringify(drawn).includes('"global-state"');
-    this.layers = drawn.map(({ filter, paint = {}, layout = {}, minzoom = 0, maxzoom = 25 }) => {
+    this.layers = drawn.map(({ id, filter, paint = {}, layout = {}, minzoom = 0, maxzoom = 25 }) => {
       for (const value of [filter, ...Object.values(paint), layout["line-cap"]]) keysOf(value, keys);
       const compiled = featureFilter(filter as never, "filter");
       return {
+        id,
         matches: ({ properties, tileZoom }) =>
           compiled.filter({ zoom: tileZoom, globalState: this.globalState } as never, { type: LINE_STRING, properties } as never),
         evaluate: Object.fromEntries(
@@ -111,6 +113,11 @@ export class StyleLines {
       this.known.set(key, lines);
     }
     return lines;
+  }
+
+  /** The ids of the layers that draw a feature. */
+  layersOf(look: Look): string[] {
+    return this.linesOf(look).map((line) => this.layers[this.entries[line].layer].id);
   }
 
   /** The style's order of a row: what has a higher one is drawn over the others. */
