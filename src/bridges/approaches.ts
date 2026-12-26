@@ -1,16 +1,34 @@
 import { closest, crossing, distance, familyOf, Grid, SNAP_M, type Family } from "./network";
-import type { BridgeKind, Point, Road } from "./types";
+import type { BridgeKind, Ground, Point, Road } from "./types";
 
 /** A bridge goes on past its ends by this share of its length, within these limits (m). */
 const SHARE = 0.08;
 const SHORTEST = 8;
-export const LONGEST = 40;
+const LONGEST = 40;
+/** The way ahead is looked at for this far (m). */
+export const SIGHT = 64;
 /** Less room than this (m) before the next junction is not worth it. */
 const LEAST = 3;
 /** Ends this close (m), such as those of tracks and carriageways side by side, go on equally far. */
 const ROW_M = 16;
-/** The way that goes on turns by less than this at a joint (cosine). */
+/** The way that goes on turns by less than this at a joint (cosine), and at a junction by less than that. */
 const AHEAD = 0.7;
+const STRAIGHT_ON = 0.9;
+
+/** Distance (m) between the heights read along the way. */
+const STEP = 2;
+/** At the top of a bank the way climbs no more than this (m per m). */
+const LEVEL = 0.03;
+/** The climb is measured over this length (m), the one farther on over the length behind it. */
+const NEAR = 8;
+const FAR = 24;
+/** Lower than this (m) it is not a bank but the roughness of the terrain. */
+const BANK = 0.25;
+/** A bank up to this high (m) may be as gentle as a street that slopes down to its bridge: quays, blurred over their whole length. */
+const QUAY = 3;
+/** No road or track climbs like this (m per m), and no path like that: here the terrain has fallen into something the way crosses. */
+const CLIFF = 0.15;
+const PATH_CLIFF = 0.4;
 
 /** An end of a bridge on the ground: `from` is the point before it on the bridge. */
 export interface FreeEnd {
@@ -28,7 +46,7 @@ const unit = (a: Point, b: Point): Point => {
 
 /** Looks up the ways on the ground by place. */
 function index(ways: Road[], ends: FreeEnd[]) {
-  const reach = LONGEST + ROW_M;
+  const reach = SIGHT + ROW_M;
   const close = new Grid<Point>(reach);
   for (const { at } of ends) close.add(...at, at);
   const cell = 24;
@@ -58,24 +76,76 @@ function index(ways: Road[], ends: FreeEnd[]) {
 }
 
 /**
- * How each end goes on along the road, track or path that continues there, up to the next junction: the points after
- * the end, none where nothing continues. The deck then meets the terrain where it is level with the road, not at the edge
+ * How far along its way an end has to go on to reach the top of the bank it lies on: terrain models round off the edges
+ * of cuttings, quays and valleys, so at the end of a bridge the ground has often fallen already while the road is level.
+ * 0 where the way climbs on as steeply, a real slope, or where there is no bank. Also over a pit farther on, with sides steeper than `cliff`.
+ */
+function bankTop(line: Point[], ground: Ground, cliff: number): number {
+  const heights: number[] = [];
+  let start = 0;
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const d = distance(a, b);
+    for (let s = heights.length * STEP; s <= start + d; s += STEP) {
+      const t = (s - start) / d;
+      const h = ground(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+      if (h === undefined) return 0;
+      heights.push(h);
+    }
+    start += d;
+  }
+  const last = heights.length - 1;
+  const [near, half, far] = [NEAR / STEP, NEAR / STEP / 2, FAR / STEP];
+  const climb = (from: number, to: number) => (to > from ? (heights[to] - heights[from]) / ((to - from) * STEP) : 0);
+  /** From `k` on to where the way is level, or with `slopes` to where it climbs as it does farther on. */
+  const topFrom = (k: number, slopes: boolean): number | undefined => {
+    for (; k < last && k * STEP < LONGEST + FAR / 2; k++) {
+      const middle = Math.min(last, k + near);
+      // Too short to tell what it does farther on: as if level.
+      const beyond = slopes && last - middle >= near ? Math.max(0, climb(middle, Math.min(last, middle + far))) : 0;
+      // Over the whole length and over half of it, so that the last bit of the bank counts too.
+      if (Math.max(climb(k, middle), climb(k, Math.min(last, k + half))) <= LEVEL + beyond) return k;
+    }
+    return k === last ? k : undefined;
+  };
+  const bank = (from: number) => {
+    const top = topFrom(from, false);
+    return top !== undefined && heights[top] - heights[from] <= QUAY ? top : (topFrom(from, true) ?? from);
+  };
+  let k = bank(0);
+  if (heights[k] - heights[0] < BANK) k = 0;
+  // A pit or the foot of the bank a little farther on.
+  for (let i = k; i + half <= last && i * STEP < LONGEST; i++) {
+    if (climb(i, i + half) <= cliff) continue;
+    const top = bank(i);
+    if (top > i) i = k = top;
+  }
+  return k * STEP;
+}
+
+/**
+ * How each end goes on along the road, track or path that continues there: the points after the end, none
+ * where nothing continues. A share of the bridge's length, up to the next junction, but in any case up to the top of the bank. The deck then meets the terrain where it is level with the road, not at the edge
  * of what the bridge crosses, where the terrain already falls.
  */
-export function approaches(ends: FreeEnd[], ways: Road[]): Point[][] {
+export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point[][] {
   if (!ends.length || !ways.length) return ends.map(() => []);
   const { tips, segments } = index(ways, ends);
 
-  /** The way ahead for at most `most` metres. */
-  const walk = ({ at, from, kind }: FreeEnd, most: number): Point[] => {
+  const row = new Grid<number>(ROW_M);
+  ends.forEach(({ at }, i) => row.add(...at, i));
+
+  /** The way ahead as far as one looks, and how much of it is free (m): up to the next junction. */
+  const walk = ({ at, from, kind }: FreeEnd): { line: Point[]; free: number } => {
     const family: Family = familyOf(kind);
     const line: Point[] = [at];
     const chain = new Set<Road>();
     let dir = unit(from, at);
     let length = 0;
     let width = 0;
-    let isEnd = false;
-    while (length < most) {
+    // Where the next junction is, and whether it is one.
+    let free: number | undefined;
+    while (length < SIGHT) {
       const p = line[line.length - 1];
       const near = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
       // The edge of a tile right at a joint leaves a scrap of the way with both of its ends here: on to what follows it.
@@ -83,32 +153,35 @@ export function approaches(ends: FreeEnd[], ways: Road[]): Point[][] {
       for (const way of scraps) chain.add(way);
       const next = near.filter(({ way }) => !scraps.includes(way));
       // None: another bridge, a tunnel, a dead end or what has not loaded. More than one: a junction.
-      if (next.length !== 1) {
-        isEnd = true;
-        break;
-      }
-      const [{ way, atStart }] = next;
-      const points = atStart ? way.points : [...way.points].reverse();
-      if (points.length < 2) break;
-      const ahead = unit(points[0], points[1]);
-      if (ahead[0] * dir[0] + ahead[1] * dir[1] < AHEAD) {
-        isEnd = true;
-        break;
-      }
+      const isJunction = next.length !== 1;
+      const onward = next
+        .map(({ way, atStart }) => {
+          const points = atStart ? way.points : [...way.points].reverse();
+          const ahead = points.length > 1 ? unit(points[0], points[1]) : dir;
+          return { way, points, turn: ahead[0] * dir[0] + ahead[1] * dir[1] };
+        })
+        .sort((a, b) => b.turn - a.turn)[0];
+      const goesOn = onward && onward.turn >= (isJunction ? STRAIGHT_ON : AHEAD);
+      if (isJunction || !goesOn) free ??= length;
+      if (!goesOn) break;
+      const { way, points } = onward;
       chain.add(way);
       width = Math.max(width, way.width);
-      for (let i = 1; i < points.length && length < most; i++) {
+      for (let i = 1; i < points.length && length < SIGHT; i++) {
         const [a, b] = [line[line.length - 1], points[i]];
         const d = distance(a, b);
         if (d < 0.05) continue;
-        const t = Math.min(1, (most - length) / d);
+        const t = Math.min(1, (SIGHT - length) / d);
         line.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         length += d * t;
         dir = unit(a, b);
       }
     }
-    // Whatever begins at the other side may come this way as well.
-    let room = isEnd ? length / 2 : length;
+    // Another bridge that ends there comes this way as well.
+    const tip = line[line.length - 1];
+    const meets = tip !== at && row.near(...tip).some((j) => familyOf(ends[j].kind) === family && distance(ends[j].at, tip) < SNAP_M);
+    let room = free ?? length;
+    if (meets) room = Math.min(room, length / 2);
     // Not over a road or track that crosses or joins.
     let start = 0;
     for (let i = 1; i < line.length; i++) {
@@ -126,11 +199,9 @@ export function approaches(ends: FreeEnd[], ways: Road[]): Point[][] {
       }
       start += d;
     }
-    return cut(line, room);
+    return { line: meets ? cut(line, length / 2) : line, free: room };
   };
 
-  const row = new Grid<number>(ROW_M);
-  ends.forEach(({ at }, i) => row.add(...at, i));
   const besides = ends.map((end, i) => {
     const [ux, uy] = unit(end.from, end.at);
     return row.near(...end.at).filter((j) => {
@@ -139,15 +210,15 @@ export function approaches(ends: FreeEnd[], ways: Road[]): Point[][] {
       return j === i || (familyOf(other.kind) === familyOf(end.kind) && distance(other.at, end.at) < ROW_M && ux * vx + uy * vy > 0.95);
     });
   });
-  const lines = ends.map((end, i) => walk(end, Math.min(LONGEST, Math.max(SHORTEST, SHARE * Math.max(...besides[i].map((j) => ends[j].length))))));
-  const lengths = lines.map(lengthOf);
-  return lines.map((line, i) => {
-    const length = Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
-    return lengths[i] < LEAST ? [] : cut(line, length).slice(1);
+  const walks = ends.map(walk);
+  const tops = walks.map(({ line }, i) => bankTop(line, ground, familyOf(ends[i].kind) === "path" ? PATH_CLIFF : CLIFF));
+  const lengths = walks.map(({ free }, i) => Math.min(free, LONGEST, Math.max(SHORTEST, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))));
+  return walks.map(({ line }, i) => {
+    const level = lengths[i] < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
+    const length = Math.max(level, ...besides[i].map((j) => tops[j]));
+    return length ? cut(line, length).slice(1) : [];
   });
 }
-
-const lengthOf = (line: Point[]) => line.reduce((sum, p, i) => (i ? sum + distance(line[i - 1], p) : 0), 0);
 
 /** The first `length` metres of a line. */
 function cut(line: Point[], length: number): Point[] {

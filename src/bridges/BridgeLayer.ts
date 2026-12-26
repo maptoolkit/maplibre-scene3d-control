@@ -1,6 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
 import { MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
-import { LONGEST } from "./approaches";
+import { SIGHT } from "./approaches";
 import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
 import { BRIDGE_PARTS, buildMesh } from "./mesh";
 import { buildBridges, Grid, SNAP_M, type Bridge } from "./network";
@@ -60,7 +60,7 @@ export class BridgeLayer extends MeshLayer<BridgePart, BridgePiece> {
   }
 
   /** The way that goes on at an end may be in the next tile. */
-  protected readonly reach = LONGEST;
+  protected readonly reach = SIGHT;
 
   protected keyOf({ kind }: BridgePiece) {
     return kind;
