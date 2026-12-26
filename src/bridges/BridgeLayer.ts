@@ -2,8 +2,9 @@ import type { FilterSpecification } from "maplibre-gl";
 import type { Scope, TileOptions } from "../MeshLayer";
 import { RoadLayer } from "../RoadLayer";
 import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
-import { BRIDGE_PARTS, buildMesh } from "./mesh";
-import { buildBridges, Grid, SNAP_M, type Bridge } from "./network";
+import { looksAlong } from "../styleLines";
+import { BRIDGE_PARTS, buildMesh, deckRibbon } from "./mesh";
+import { buildBridges, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import { BRIDGE_COLORS, bridgeFilter, kindOf, STAIRS_FILTER, type BridgeKind, type BridgePart, type BridgePiece, type Ground, type Point } from "./types";
 
 /** Names and shields that go along a line. */
@@ -32,6 +33,12 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const bridges = buildBridges(pieces, ground, this.recall(scope), ways);
     this.remember(scope, bridges);
     this.label(bridges, pieces, scope);
+    // A road is the surface of its deck; tracks and paths are the lines of the style on theirs.
+    const lined = bridges.filter(({ kind }) => familyOf(kind) !== "road");
+    const looks = lined.length
+      ? looksAlong(pieces.map(({ points, kind, properties = {}, tileZoom = this.options.tileZoom }) => ({ points, kind, properties, tileZoom })))
+      : () => [];
+    this.ribbons = lined.map((bridge) => deckRibbon(bridge, looks(bridge.kind, bridge.stations)));
     return buildMesh(
       bridges,
       ways.filter((way) => way.width > 0),
@@ -67,7 +74,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
               kind,
               ramp: properties?.ramp === 1,
               layer: Number(properties?.layer ?? 0),
-              properties: properties ?? {},
+              ...this.lookOf(feature),
             }))
           : [];
       });

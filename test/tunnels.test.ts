@@ -5,7 +5,15 @@ import { buildTunnelMesh } from "../src/tunnels/mesh";
 import { buildTunnels } from "../src/tunnels/tunnels";
 import type { TunnelPiece } from "../src/tunnels/types";
 
-const piece = (points: Point[], extra: Partial<TunnelPiece> = {}): TunnelPiece => ({ points, kind: "motorway", ramp: false, layer: -1, ...extra });
+const piece = (points: Point[], extra: Partial<TunnelPiece> = {}): TunnelPiece => ({
+  points,
+  kind: "motorway",
+  ramp: false,
+  layer: -1,
+  properties: {},
+  tileZoom: 14,
+  ...extra,
+});
 const road = (points: Point[]): Road => ({ points, width: 12, family: "road" });
 const ROADS = [
   road([
@@ -111,25 +119,10 @@ describe("buildTunnelMesh", () => {
     undefined,
     ROADS,
   );
-  it("puts the line behind the portals, and leaves it out on request", () => {
-    const solid = buildTunnelMesh(tunnels);
-    const none = buildTunnelMesh(tunnels, { line: "none" });
-    expect(none.buried).toBe(0);
-    expect(none.vertices.length).toBeGreaterThan(0);
-    expect(solid.vertices.length - none.vertices.length).toBe(solid.buried * VERTEX_FLOATS);
-    expect(solid.vertices.every(Number.isFinite)).toBe(true);
-  });
-  it("dashes the line", () => {
-    const area = ({ vertices, buried }: ReturnType<typeof buildTunnelMesh>) => {
-      let sum = 0;
-      for (let i = vertices.length - buried * VERTEX_FLOATS; i < vertices.length; i += VERTEX_FLOATS * 3) {
-        const [ax, ay, bx, by, cx, cy] = [0, 1, 2].flatMap((k) => [vertices[i + k * VERTEX_FLOATS], vertices[i + k * VERTEX_FLOATS + 1]]);
-        sum += Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
-      }
-      return sum;
-    };
-    const share = area(buildTunnelMesh(tunnels, { line: "dashed" })) / area(buildTunnelMesh(tunnels));
-    expect(share).toBeGreaterThan(0.5);
-    expect(share).toBeLessThan(0.7);
+  it("builds the portals", () => {
+    const vertices = buildTunnelMesh(tunnels);
+    expect(vertices.length).toBeGreaterThan(0);
+    expect(vertices.length % VERTEX_FLOATS).toBe(0);
+    expect(vertices.every(Number.isFinite)).toBe(true);
   });
 });

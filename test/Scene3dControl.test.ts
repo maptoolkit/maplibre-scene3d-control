@@ -739,6 +739,16 @@ describe("Scene3dControl", () => {
       expect(ids.indexOf("scene3d-bridges_3d")).toBe(ids.indexOf("road_label") - 1);
     });
 
+    it("loads neither the 3D library nor the buildings for bridges alone", async () => {
+      const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: SCENE_WITH_BRIDGES } });
+      const { load } = fakeLibrary();
+      new Scene3dControl({ library: load }).onAdd(map as unknown as MaplibreMap);
+      await flush();
+      expect(map.ids()).toContain("scene3d-bridges_3d");
+      expect(load).not.toHaveBeenCalled();
+      expect(map.getSource("scene3d-buildings")).toBeFalsy();
+    });
+
     it("takes the bridges out of the road lines only while the map has terrain", () => {
       const { map } = setup();
       expect(filterOf(map, "motorway")).toEqual(own);
@@ -750,6 +760,20 @@ describe("Scene3dControl", () => {
       expect(filterOf(map, "motorway")).toHaveLength(3);
       map.setTerrain(null);
       expect(filterOf(map, "motorway")).toEqual(own);
+    });
+
+    it("takes the outlines of bridges off the ground as well, and no other area", () => {
+      const { map, control } = setup();
+      const area = ["==", ["get", "type"], "bridge"];
+      control.setEnabled(false);
+      map.addLayer({ id: "bridge_area", type: "fill", source: "mtk", "source-layer": "road", filter: area }, "road_label");
+      map.addLayer({ id: "square", type: "fill", source: "mtk", "source-layer": "road", filter: own }, "road_label");
+      control.setEnabled(true);
+      map.setTerrain({ source: "dem" });
+      expect(filterOf(map, "bridge_area")).toEqual(["all", area, ["!", ["all", [">=", ["zoom"], 14], area]]]);
+      expect(filterOf(map, "square")).toEqual(own);
+      map.setTerrain(null);
+      expect(filterOf(map, "bridge_area")).toEqual(area);
     });
 
     it("puts the road lines back when the scene goes", () => {

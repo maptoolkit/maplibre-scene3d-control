@@ -49,6 +49,7 @@
     "maplibre-gl": ">=6.0.0"
   },
   "dependencies": {
+    "@maplibre/maplibre-gl-style-spec": "^26.4.1",
     "@maptoolkit/maplibre-3d-layers": "^0.8.1",
     "three": ">=0.160.0"
   },
