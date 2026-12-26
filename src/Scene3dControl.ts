@@ -1,17 +1,20 @@
-import { Evented } from "maplibre-gl";
+import { Evented, getVersion } from "maplibre-gl";
 import type {
   ControlPosition,
   CustomLayerInterface,
   FilterSpecification,
+  GeoJSONSource,
   IControl,
   LayerSpecification,
   Map as MaplibreMap,
   MapLibreEvent,
   MapSourceDataEvent,
+  SymbolLayerSpecification,
 } from "maplibre-gl";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
+import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
 import { BRIDGE_PROFILES, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
@@ -26,6 +29,7 @@ export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
 export type Scene3dPosition = "below-labels" | "top" | (string & {});
 
 type Expression = unknown;
+type SourceLayerSpecification = LayerSpecification & { source: string; "source-layer"?: string };
 
 /** One glTF vegetation layer: maplibre-3d-layers `GltfLayer` options, `models` as ids of the scene's model library. */
 export interface Scene3dGltfLayer {
@@ -111,12 +115,15 @@ export interface Scene3dManifest {
   landmarks_3d?: { position?: Scene3dPosition; filter?: FilterSpecification; paint?: Record<string, Expression>; style_layers?: Scene3dStyleLayers[] };
   /**
    * Generic 3D bridges for the style's roads and railways while the map has terrain, instead of their lines on the
-   * ground. Drawn by the control itself from the tiles of `source` (default `"mtk"`, source layer `"road"`).
+   * ground. Drawn by the control itself from the tiles of `source` (default `"mtk"`, source layer `"road"`). The style's
+   * arrows, names and shields along these roads move onto the decks (MapLibre GL JS ≥ 6.6).
    */
   bridges_3d?: {
     position?: Scene3dPosition;
     source?: string;
     "source-layer"?: string;
+    /** Source layer of the roads' names and shields (default `"road_label"`). */
+    "label-layer"?: string;
     /** The kinds to build, values of the tiles' `type`; all the control knows when missing. */
     types?: BridgeKind[];
     /** Zoom of the tiles (not of the map) from which on their bridges are built (default 14). */
@@ -237,6 +244,17 @@ function liftsOf(scene: Scene3dManifest) {
   const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
 }
+/** `symbol-height-offset`, which puts symbols onto a deck, came with MapLibre GL JS 6.6. */
+const hasSymbolHeight = () => {
+  const [major, minor] = getVersion().split(".").map(Number);
+  return major > 6 || (major === 6 && minor >= 6);
+};
+/** How many zooms later the symbols of a layer get closer than those of `SPACING_PX`, by the largest spacing it names. */
+function spacingZooms(spacing: unknown = 250): number {
+  const largest = Array.isArray(spacing) ? Math.max(...spacing.slice(3).filter((v): v is number => typeof v === "number")) : Number(spacing);
+  return Number.isFinite(largest) && largest > 0 ? Math.round(Math.log2(largest / SPACING_PX)) : 0;
+}
+const NO_LABELS: DeckLabels = { type: "FeatureCollection", features: [] };
 /** Whether a filter has the syntax from before expressions, which cannot be combined with one. */
 function isLegacyFilter(filter: unknown): boolean {
   if (!Array.isArray(filter)) return false;
@@ -297,7 +315,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private warned = new Set<string>();
   /** The bridges and lifts, and which of the style's lines each of them replaces. */
   private terrainLayers: { layer: BridgeLayer | LiftLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] = [];
-  /** The style's line layers that leave out what is drawn in 3D. */
+  /** The symbols for the decks of the bridges, and the layers that draw them: copies of the style's with other heights. */
+  private deckLabels = NO_LABELS;
+  private labelLayers: string[] = [];
+  /** The style's line layers (and those with arrows) that leave out what is drawn in 3D. */
   private replacedLines: { id: string; without: unknown[] }[] = [];
   /** Stops waiting for the buildings source (see adjustOnceBuildingsLoad). */
   private stopWaiting?: () => void;
@@ -474,7 +495,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (this.custom.some((l) => !map.getLayer(l.id)) || this.terrainLayers.some(({ layer }) => !map.getLayer(layer.id))) this.refresh();
     else if (
       this.native.some((id) => !map.getLayer(id)) ||
-      this.copies.some((id) => !map.getLayer(id)) ||
+      [...this.copies, ...this.labelLayers].some((id) => !map.getLayer(id)) ||
       (usesBuildingsSource(this.scene) && !map.getSource(this.sourceId()))
     )
       this.restoreNative();
@@ -603,6 +624,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
       this.native = [];
       this.copies = [];
+      this.removeDeckLabels();
       // The new style brought its own values for the layers we adjust (the diff put them back); remember those.
       this.adjusted.clear();
       // Under the 3D layers with the same position again, as in a full build.
@@ -703,7 +725,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (bridges_3d) {
       const options = bridgesOf(scene);
       this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
-        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, colors: bridges_3d.colors });
+        const labels = hasSymbolHeight() ? { labelLayer: bridges_3d["label-layer"] ?? "road_label", onLabels: this.onDeckLabels } : {};
+        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, ...labels, colors: bridges_3d.colors });
       });
     }
     if (lifts_3d) {
@@ -741,8 +764,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   };
 
   /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
-  private notIn3D(source: string, sourceLayer: string | undefined): unknown[] | undefined {
-    const filters = this.terrainLayers.filter((l) => l.source === source && l.sourceLayer === sourceLayer).map((l) => l.filter);
+  private notIn3D({ type, source, "source-layer": sourceLayer }: SourceLayerSpecification): unknown[] | undefined {
+    const filters = this.terrainLayers
+      .filter((l) => l.source === source && l.sourceLayer === sourceLayer && (type === "line" || (l.layer instanceof BridgeLayer && hasSymbolHeight())))
+      .map((l) => l.filter);
     return filters.length ? ["!", filters.length > 1 ? ["any", ...filters] : filters[0]] : undefined;
   }
 
@@ -760,8 +785,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     try {
       this.replacedLines = [];
       for (const layer of map.getStyle().layers) {
-        if (layer.type !== "line") continue;
-        const without = this.notIn3D(layer.source, layer["source-layer"]);
+        if ((layer.type !== "line" && layer.type !== "symbol") || layer.id.startsWith(this.options.idPrefix)) continue;
+        const without = this.notIn3D(layer);
         if (!without) continue;
         const { id } = layer;
         if (!this.leavesOut(id, without)) {
@@ -776,6 +801,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         }
         this.replacedLines.push({ id, without });
       }
+      this.addDeckLabels();
     } finally {
       this.building = building;
     }
@@ -792,9 +818,87 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         map.setFilter(id, rest ? own : null);
       }
       this.replacedLines = [];
+      this.removeDeckLabels();
     } finally {
       this.building = building;
     }
+  }
+
+  private labelSourceId() {
+    return `${this.options.idPrefix}deck_labels`;
+  }
+
+  private onDeckLabels = (labels: DeckLabels) => {
+    if (!labels.features.length && !this.deckLabels.features.length) return;
+    this.deckLabels = labels;
+    if (this.map && this.styleReady()) (this.map.getSource(this.labelSourceId()) as GeoJSONSource | undefined)?.setData(labels as never);
+  };
+
+  /**
+   * A copy of each of the style's symbol layers along roads for the decks, at their height. All of them above the
+   * topmost of these layers, and between the two the blockers: MapLibre places from the top, so the symbols of the style
+   * keep off the decks and the ground below, where the name of the bridge's own road would show a second time.
+   */
+  private addDeckLabels() {
+    const map = this.map!;
+    const bridges = this.terrainLayers.find(({ layer }) => layer instanceof BridgeLayer);
+    if (!bridges || !hasSymbolHeight() || this.labelLayers.length) return;
+    const labelLayer = this.scene?.bridges_3d?.["label-layer"] ?? "road_label";
+    const { layers } = map.getStyle();
+    const along = layers.filter(
+      (l): l is SymbolLayerSpecification =>
+        l.type === "symbol" &&
+        l.source === bridges.source &&
+        [bridges.sourceLayer, labelLayer].includes(l["source-layer"] ?? "") &&
+        !["point", undefined].includes(l.layout?.["symbol-placement"] as string | undefined) &&
+        !isLegacyFilter(l.filter),
+    );
+    if (!along.length) return;
+    const source = this.labelSourceId();
+    const p = this.options.idPrefix;
+    // Whole lines in every tile: MapLibre puts a symbol into the middle of what the tile has of a line.
+    if (!map.getSource(source)) map.addSource(source, { type: "geojson", data: this.deckLabels as never, maxzoom: 14, buffer: 512, tolerance: 0 });
+    const blank = `${p}blank`;
+    if (!map.hasImage(blank)) map.addImage(blank, { width: 20, height: 20, data: new Uint8Array(20 * 20 * 4) });
+    const before = layers[layers.indexOf(along[along.length - 1]) + 1]?.id;
+    const height = { "symbol-height-anchor": "absolute", "symbol-height-offset": ["get", LABEL_HEIGHT] };
+    // The one in the middle of a bridge shows at every zoom.
+    const only = (what: string, later = 0) => [
+      ["==", ["get", LABEL_SOURCE], what],
+      ["any", ["==", ["get", LABEL_ZOOM], 0], [">=", ["zoom"], ["+", ["get", LABEL_ZOOM], later]]],
+    ];
+    const minzoom = this.scene?.bridges_3d?.tile_zoom ?? 14;
+    const add = (layer: { id: string } & Record<string, unknown>) => {
+      map.addLayer(layer as unknown as LayerSpecification, before);
+      this.labelLayers.push(layer.id);
+    };
+    add({
+      id: `${p}bridges_3d:${BLOCKER}`,
+      type: "symbol",
+      source,
+      minzoom,
+      filter: ["all", ...only(BLOCKER)],
+      layout: { ...height, "icon-image": blank, "icon-allow-overlap": true, "icon-padding": 0 },
+    });
+    for (const layer of along) {
+      const { "source-layer": sourceLayer, ...rest } = layer;
+      const adjusted = this.adjusted.get(`filter|${layer.id}|`);
+      const own = (adjusted ? adjusted.value : layer.filter) as FilterSpecification | undefined;
+      const { "symbol-spacing": spacing, ...ownLayout } = layer.layout ?? {};
+      const layout: Record<string, unknown> = { ...ownLayout, ...height, "symbol-placement": "line-center" };
+      const written = "text-field" in layout && layout["text-rotation-alignment"] !== "viewport";
+      // Flat on the deck: text along a line that faces the viewer stays on the ground in MapLibre, whatever its height.
+      if (written) layout["text-pitch-alignment"] = "map";
+      const filter = ["all", ...(own ? [own] : []), ...only(sourceLayer!, spacingZooms(spacing)), ["==", ["get", LABEL_KIND], written ? "name" : "icon"]];
+      add({ ...rest, id: `${p}bridges_3d:${layer.id}`, source, minzoom: Math.max(minzoom, layer.minzoom ?? 0), filter, layout });
+    }
+  }
+
+  private removeDeckLabels() {
+    const map = this.map!;
+    for (const id of this.labelLayers) if (map.getLayer(id)) map.removeLayer(id);
+    this.labelLayers = [];
+    if (this.styleReady() && map.getSource(this.labelSourceId())) map.removeSource(this.labelSourceId());
   }
 
   /** Remove everything the control added; `restore` puts the style's own values of the adjusted layers back. */
@@ -806,6 +910,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.removeCustom();
       if (map) {
         for (const { layer } of this.terrainLayers) this.removeLayer(layer);
+        this.removeDeckLabels();
         for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
         if (map.getSource(this.sourceId()) && this.styleReady()) map.removeSource(this.sourceId());
         if (restore && this.styleReady()) {
@@ -823,6 +928,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.adjusted.clear();
       this.terrainLayers = [];
       this.replacedLines = [];
+      this.deckLabels = NO_LABELS;
       this.scene = null;
       this.sourceOk = false;
     } finally {

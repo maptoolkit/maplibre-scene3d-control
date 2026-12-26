@@ -1,8 +1,9 @@
 import type { FilterSpecification } from "maplibre-gl";
 import { MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
 import { LONGEST } from "./approaches";
+import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
 import { BRIDGE_PARTS, buildMesh } from "./mesh";
-import { buildBridges, Grid, SNAP_M } from "./network";
+import { buildBridges, Grid, SNAP_M, type Bridge } from "./network";
 import {
   BRIDGE_COLORS,
   bridgeFilter,
@@ -21,6 +22,8 @@ import {
 /** Size of a cell of the decks' memory in mercator units (10 m at the equator) and how many cells it holds at most. */
 const MEMORY_CELL = 2.5e-7;
 const MEMORY_MAX = 50000;
+/** Names and shields that go along a line. */
+const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
 /** The cell itself first, then those around it. */
 const NEIGHBOURS = [
   [0, 0],
@@ -38,6 +41,9 @@ export interface BridgeLayerOptions extends TileOptions {
   id: string;
   kinds: readonly BridgeKind[];
   colors?: Partial<Record<BridgePart, string>>;
+  /** Source layer of the roads' names; with `onLabels` the symbols for the decks are worked out on every build. */
+  labelLayer?: string;
+  onLabels?: (labels: DeckLabels) => void;
 }
 
 /** Draws the bridges of a vector source's roads as generic 3D bridges over the map's terrain. */
@@ -77,10 +83,27 @@ export class BridgeLayer extends MeshLayer<BridgePart, BridgePiece> {
     if (this.decks.size > MEMORY_MAX) this.decks.clear();
     // Not from coarse terrain or half of an interchange while tiles still load.
     if (loaded) for (const { kind, settled, stations } of bridges) if (settled) for (const s of stations) this.decks.set(`${kind}${place(s.x, s.y)}`, s.base);
+    this.label(bridges, pieces, scope);
     return buildMesh(
       bridges,
       ways.filter((way) => way.width > 0),
     );
+  }
+
+  /** The arrows, names and shields that belong on the decks. */
+  private label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope) {
+    const { labelLayer, onLabels, sourceLayer } = this.options;
+    if (!labelLayer || !onLabels) return;
+    const cut = this.cutter(scope);
+    const lines: LabelLine[] = pieces.map(({ points, properties = {} }) => ({ points, properties, sourceLayer, name: false, symbols: true }));
+    if (bridges.length)
+      for (const feature of this.query(scope, LINES, labelLayer)) {
+        const properties: Record<string, unknown> = feature.properties ?? {};
+        const { name, ref } = properties;
+        for (const { points } of cut(feature)) lines.push({ points, properties, sourceLayer: labelLayer, name: !!name, symbols: !!ref });
+      }
+    const { map, toLngLat } = scope;
+    onLabels(deckLabels(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
   }
 
   /** What runs on the ground: piers keep off it, and the bridges go over into it. */
@@ -107,7 +130,15 @@ export class BridgeLayer extends MeshLayer<BridgePart, BridgePiece> {
       this.query(scope, filter).flatMap((feature): BridgePiece[] => {
         const { properties } = feature;
         const kind = kindOf(properties, kinds);
-        return kind ? cut(feature, wanted).map((piece) => ({ ...piece, kind, ramp: properties?.ramp === 1, layer: Number(properties?.layer ?? 0) })) : [];
+        return kind
+          ? cut(feature, wanted).map((piece) => ({
+              ...piece,
+              kind,
+              ramp: properties?.ramp === 1,
+              layer: Number(properties?.layer ?? 0),
+              properties: properties ?? {},
+            }))
+          : [];
       });
     const pieces = collect(bridgeFilter(kinds, tileZoom));
     // The stairs up to a path's bridge are not part of it in the data.
