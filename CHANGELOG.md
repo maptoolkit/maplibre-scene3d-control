@@ -1,5 +1,16 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.13.0
+
+### Minor Changes
+
+- Bundles @maptoolkit/maplibre-3d-layers 0.9.0.
+
+### Patch Changes
+
+- dbf734e: Hiking and cycling routes and cycle lanes of the style go over the decks of road bridges, where they vanished before.
+- e1be0d4: Bridges: where a deck goes on beyond the bridge up to the top of the bank, the road or track no longer shows a second time on the slope below. The same for roads that climbed the slope above a tunnel's mouth in the mode without 3D models. Tracks that meet at a switch right at the end of a bridge now go on level as well.
+
 ## 0.12.0
 
 ### Minor Changes
