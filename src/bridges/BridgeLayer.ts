@@ -33,14 +33,15 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const bridges = buildBridges(pieces, ground, this.recall(scope), ways);
     this.remember(scope, bridges);
     this.label(bridges, pieces, scope);
-    // A road is the surface of its deck; tracks and paths are the lines of the style on theirs.
-    const lined = bridges.filter(({ kind }) => familyOf(kind) !== "road");
+    // A road is the surface of its deck; tracks and paths are the lines of the style on theirs. Without decks all are lines.
+    const bare = this.options.models === false;
+    const lined = bridges.filter(({ kind }) => bare || familyOf(kind) !== "road");
     const looks = lined.length
       ? looksAlong(pieces.map(({ points, kind, properties = {}, tileZoom = this.options.tileZoom }) => ({ points, kind, properties, tileZoom })))
       : () => [];
-    this.ribbons = lined.map((bridge) => deckRibbon(bridge, looks(bridge.kind, bridge.stations)));
+    this.ribbons = lined.map((bridge) => deckRibbon(bridge, looks(bridge.kind, bridge.stations), bare));
     return buildMesh(
-      bridges,
+      bare ? [] : bridges,
       ways.filter((way) => way.width > 0),
     );
   }

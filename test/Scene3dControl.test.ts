@@ -297,7 +297,7 @@ describe("Scene3dControl", () => {
   it("rebuilds from the new style on a style switch, and disposes layers the old style took with it", async () => {
     const map = createMap();
     const { load, made } = fakeLibrary();
-    new Scene3dControl({ library: load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: load }).onAdd(map);
     await flush();
     const before = made.length;
     map.newStyle(
@@ -373,7 +373,7 @@ describe("Scene3dControl", () => {
 
   it("builds a scene a diffed setStyle brings and removes one it takes away", async () => {
     const map = createMap({ metadata: {} });
-    new Scene3dControl({ library: fakeLibrary().load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: fakeLibrary().load }).onAdd(map);
     await flush();
     expect(map.ids().some((id) => id.startsWith("scene3d-"))).toBe(false);
     map.diffStyle(baseLayers(), { [SCENE3D_METADATA_KEY]: SCENE });
@@ -713,7 +713,7 @@ describe("Scene3dControl", () => {
   it("ignores unknown scene versions", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: { version: 2, source: "x" } } });
-    new Scene3dControl({ library: fakeLibrary().load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: fakeLibrary().load }).onAdd(map);
     await flush();
     expect(map.ids().some((id) => id.startsWith("scene3d-"))).toBe(false);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported scene version 2"));
@@ -811,6 +811,43 @@ describe("Scene3dControl", () => {
       expect(map.ids()).not.toContain("scene3d-tunnels_3d");
     });
 
+    describe("lines without models", () => {
+      const ids = ["scene3d-tunnels_3d", "scene3d-bridges_3d", "scene3d-lifts_3d"];
+      const shown = (scene: unknown, options = {}) => {
+        const map = createMap({ metadata: scene ? { [SCENE3D_METADATA_KEY]: scene } : {} });
+        map.addLayer({ id: "motorway", type: "line", source: "mtk", "source-layer": "road", filter: own }, "road_label");
+        const { load } = fakeLibrary();
+        const control = new Scene3dControl({ library: load, ...options });
+        control.onAdd(map as unknown as MaplibreMap);
+        return { map, control, load, lifted: ids.filter((id) => map.ids().includes(id)) };
+      };
+
+      it("leave the ground in a style that has nothing in 3D", () => {
+        const { map, control, load, lifted } = shown(undefined);
+        expect(lifted).toEqual(ids);
+        expect(control.getScene()).toBeNull();
+        expect(load).not.toHaveBeenCalled();
+        expect(filterOf(map, "motorway")).toEqual(own);
+        map.setTerrain({ source: "dem" });
+        expect(JSON.stringify(filterOf(map, "motorway")?.[2])).toContain('"tunnel"');
+        map.setPitch(20);
+        expect(map.globalState.pitch).toBeUndefined();
+        control.setEnabled(false);
+        expect(filterOf(map, "motorway")).toEqual(own);
+        expect(map.ids().filter((id) => id.startsWith("scene3d-"))).toEqual([]);
+      });
+
+      it("stay on the ground where anything of the style is in 3D, or on request", () => {
+        const source = "https://example.com/buildings.json";
+        expect(shown({ version: 1, source, landmarks_3d: {} }).lifted).toEqual([]);
+        expect(shown({ version: 1, source, building_extruded: {} }).lifted).toEqual([]);
+        expect(shown({ version: 1, source, lifts_3d: {} }).lifted).toEqual(["scene3d-lifts_3d"]);
+        expect(shown({ version: 1, source, gltf: [] }).lifted).toEqual(ids);
+        expect(shown(undefined, { linesOverTerrain: false }).lifted).toEqual([]);
+        expect(shown(undefined, { scene: null }).lifted).toEqual([]);
+      });
+    });
+
     describe("labels", () => {
       const spacing = ["interpolate", ["linear"], ["zoom"], 10, 100, 19, 600];
       const withLabels = () => {
@@ -870,7 +907,7 @@ describe("Scene3dControl", () => {
     });
 
     it("leaves a scene without the entry alone", () => {
-      const { map } = setup({ version: 1, source: "https://example.com/buildings.json" });
+      const { map } = setup({ version: 1, source: "https://example.com/buildings.json", building_extruded: {} });
       map.setTerrain({ source: "dem" });
       expect(filterOf(map, "motorway")).toEqual(own);
       expect(map.ids()).not.toContain("scene3d-bridges_3d");

@@ -11,6 +11,8 @@ const piece = (from: number, to: number, extra: Partial<LiftPiece> = {}): LiftPi
     [to, 0],
   ],
   kind: "gondola",
+  properties: {},
+  tileZoom: 14,
   ...extra,
 });
 const slope = (x: number) => x / 3;

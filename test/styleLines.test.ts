@@ -97,6 +97,21 @@ describe("ribbons", () => {
     expect(orders).toEqual([...orders].sort((a, b) => a - b));
   });
 
+  it("turn to the viewer where they hang in the air, with the same rise on both sides of a point", () => {
+    const lines = new StyleLines(LAYERS);
+    const points = line.map((p, i) => ({ ...p, side: sidesOf(line)[i], at: i * 100, base: i * 10, offset: i === 2 ? 30 : 0 }));
+    const looks = [look({ type: "motorway" }), look({ type: "motorway" })];
+    const of = (facing: boolean, k: number) => {
+      const vertices = buildRibbons([{ points, looks, facing }], lines);
+      return Array.from({ length: 12 }, (_, i) => vertices[i * RIBBON_FLOATS + k]);
+    };
+    expect(new Set(of(true, 9))).toEqual(new Set([-1]));
+    const rises = of(true, 10);
+    expect(rises[0]).toBeCloseTo(0.1);
+    expect([rises[2], rises[6]].map((r) => Math.round(r * 100))).toEqual([25, 25]);
+    expect(new Set(of(false, 10))).toEqual(new Set([0]));
+  });
+
   it("look like the piece of the tiles they run on, and beyond it like the next stretch", () => {
     const piece = (kind: string, points: Point[], name: string) => ({ kind, points, ...look({ name }) });
     const looks = looksAlong([

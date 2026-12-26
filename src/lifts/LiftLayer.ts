@@ -1,6 +1,7 @@
 import { closest } from "../bridges/network";
 import type { Ground, Point } from "../bridges/types";
 import { MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
+import { looksAlong, sidesOf } from "../styleLines";
 import { buildLifts, type Lift } from "./lifts";
 import { buildLiftMesh, LIFT_PARTS } from "./mesh";
 import { LIFT_COLORS, liftFilter, type LiftKind, type LiftPart, type LiftPiece } from "./types";
@@ -44,7 +45,7 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
     this.grow = Math.max(1, 2 ** (FULL_ZOOM - Math.round(scope.map.getZoom() * 2) / 2));
     const cut = this.cutter(scope);
     return this.query(scope, liftFilter(this.options.kinds, this.options.tileZoom)).flatMap((feature) =>
-      cut(feature).map((piece) => ({ ...piece, kind: String(feature.properties?.subtype) as LiftKind })),
+      cut(feature).map((piece) => ({ ...piece, ...this.lookOf(feature), kind: String(feature.properties?.subtype) as LiftKind })),
     );
   }
 
@@ -75,6 +76,14 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
       const others = this.known.filter((_, i) => !whole.some((lift) => isSame(known[i], lift)));
       this.known = [...others, ...whole.map((lift) => moved(lift, toMercator))].slice(-KNOWN_MAX);
     }
-    return buildLiftMesh([...lifts, ...[...shown].map((i) => known[i])], this.grow);
+    const all = [...lifts, ...[...shown].map((i) => known[i])];
+    if (this.options.models !== false) return buildLiftMesh(all, this.grow);
+    const looks = looksAlong(pieces);
+    this.ribbons = all.map(({ kind, supports }) => {
+      const sides = sidesOf(supports);
+      const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
+      return { points, looks: looks(kind, supports), facing: true };
+    });
+    return new Float32Array(0);
   }
 }

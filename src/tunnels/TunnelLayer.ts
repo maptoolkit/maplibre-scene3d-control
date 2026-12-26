@@ -52,6 +52,6 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       const sides = sidesOf(stations);
       return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: 0 })), looks: looks(kind, stations) };
     });
-    return buildTunnelMesh(tunnels);
+    return buildTunnelMesh(this.options.models === false ? [] : tunnels);
   }
 }

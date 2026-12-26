@@ -167,7 +167,7 @@ export class StyleLines {
 }
 
 /** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach. */
-export const RIBBON_FLOATS = 10;
+export const RIBBON_FLOATS = 11;
 
 /** A line's course: `side` points to its left, as long as it takes for the line to keep its width in a bend. */
 export interface RibbonPoint {
@@ -185,6 +185,8 @@ export interface Ribbon {
   looks: (Look | undefined)[];
   /** On a deck: how far (m) to each side of the middle. Shadows and glows of the style are left out there. */
   reach?: number;
+  /** Turned to the viewer all along, not lying flat: a line in the air, which would vanish when seen from the side. */
+  facing?: boolean;
 }
 
 /** The sides of a line at each of its points, see {@link RibbonPoint}. */
@@ -207,7 +209,12 @@ export function sidesOf(line: { x: number; y: number }[]): Point[] {
 /** One vertex list for all ribbons, see RIBBON_FLOATS; triangles, in the order in which the style draws its layers. */
 export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array {
   const byLayer = new Map<number, number[]>();
-  for (const { points, looks, reach = 0 } of ribbons)
+  for (const { points, looks, reach = 0, facing } of ribbons) {
+    /** How much the line rises per metre at each point, the same for the stretches that meet there. */
+    const rises = points.map((_, i) => {
+      const [a, b] = [points[Math.max(0, i - 1)], points[Math.min(points.length - 1, i + 1)]];
+      return facing ? (b.base + b.offset - a.base - a.offset) / (b.at - a.at || 1) : 0;
+    });
     for (let i = 1; i < points.length; i++) {
       const look = looks[i - 1];
       if (!look) continue;
@@ -215,18 +222,21 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
         const order = lines.orderOf(line);
         let out = byLayer.get(order);
         if (!out) byLayer.set(order, (out = []));
-        const [a, b] = [points[i - 1], points[i]];
-        for (const [p, s] of [
+        const [a, b] = [i - 1, i];
+        for (const [j, s] of [
           [a, -1],
           [a, 1],
           [b, 1],
           [a, -1],
           [b, 1],
           [b, -1],
-        ] as const)
-          out.push(p.x, p.y, p.base, p.offset, p.side[0], p.side[1], p.at, s, line, reach);
+        ] as const) {
+          const p = points[j];
+          out.push(p.x, p.y, p.base, p.offset, p.side[0], p.side[1], p.at, s, line, facing ? -1 : reach, rises[j]);
+        }
       }
     }
+  }
   const sorted = [...byLayer].sort(([a], [b]) => a - b).map(([, vertices]) => vertices);
   const out = new Float32Array(sorted.reduce((sum, v) => sum + v.length, 0));
   let n = 0;

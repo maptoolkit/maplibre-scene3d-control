@@ -128,6 +128,8 @@ export interface Scene3dManifest {
     "source-layer"?: string;
     /** Source layer of the roads' names and shields (default `"road_label"`). */
     "label-layer"?: string;
+    /** `false` leaves out the decks and piers: only the style's own lines, over the terrain (default `true`). */
+    models?: boolean;
     /** The kinds to build, values of the tiles' `type`; all the control knows when missing. */
     types?: BridgeKind[];
     /** Zoom of the tiles (not of the map) from which on their bridges are built (default 14). */
@@ -146,6 +148,8 @@ export interface Scene3dManifest {
     position?: Scene3dPosition;
     source?: string;
     "source-layer"?: string;
+    /** `false` leaves out the pylons, ropes and cabins: only the style's own lines, over the terrain (default `true`). */
+    models?: boolean;
     /** The kinds to build, values of the tiles' `subtype`; all but the drag lifts when missing, which the styles only show with the pistes. */
     types?: LiftKind[];
     /** Zoom of the tiles (not of the map) from which on their lifts are built (default 14). */
@@ -161,6 +165,8 @@ export interface Scene3dManifest {
     position?: Scene3dPosition;
     source?: string;
     "source-layer"?: string;
+    /** `false` leaves out the portals: only the style's own lines, under the terrain (default `true`). */
+    models?: boolean;
     /** The kinds to build, values of the tiles' `type`; all but `"path"` when missing. Service roads always keep their lines on the ground. */
     types?: TunnelKind[];
     /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14). */
@@ -195,6 +201,12 @@ export interface Scene3dControlOptions {
    * re-read on every style change. A manifest or its URL replaces it; `null` shows none.
    */
   scene?: Scene3dManifest | string | null;
+  /**
+   * Whether bridges, tunnels and aerial lifts leave the ground on terrain where nothing of the style is in 3D: no
+   * buildings, landmarks, bridges, tunnels or lifts in its scene, or no scene at all. They are then the lines of the
+   * style over and under the terrain, without models (default `true`). Needs the source `mtk` of a Maptoolkit style.
+   */
+  linesOverTerrain?: boolean;
   /** Show the scene right away (default `true`). */
   enabled?: boolean;
   /** Add a 3D button that switches the scene on and off (default `false`: the control has no UI). */
@@ -218,6 +230,7 @@ type ResolvedOptions = Required<Omit<Scene3dControlOptions, "apiKey" | "scene" |
 
 const DEFAULTS: Omit<ResolvedOptions, "library"> = {
   enabled: true,
+  linesOverTerrain: true,
   button: false,
   minzoom: 12,
   idPrefix: "scene3d-",
@@ -249,6 +262,15 @@ function withCurrentNames(scene: Scene3dManifest): Scene3dManifest {
 const hasBuildings = (scene: Scene3dManifest) => !!(scene.building_extruded || scene.building_3d);
 /** Whether a scene needs the 3D library. Bridges, tunnels and lifts are drawn without it. */
 const usesLibrary = (scene: Scene3dManifest) => !!(scene.building_3d || scene.landmarks_3d || scene.gltf?.length);
+/** The source that bridges, tunnels and lifts come from. */
+const ROADS_SOURCE = "mtk";
+/** What a style without anything in 3D gets on terrain, see `linesOverTerrain`. */
+const LINES_ONLY: Partial<Scene3dManifest> = {
+  bridges_3d: { models: false },
+  tunnels_3d: { models: false, types: TUNNEL_KINDS },
+  lifts_3d: { models: false, types: Object.keys(LIFT_PROFILES) as LiftKind[] },
+};
+const isFlat = (scene: Scene3dManifest | null) => !scene || !(usesBuildingsSource(scene) || scene.bridges_3d || scene.tunnels_3d || scene.lifts_3d);
 /** Whether a scene reads the buildings source: for its buildings or its landmarks. */
 const usesBuildingsSource = (scene: Scene3dManifest) => hasBuildings(scene) || !!scene.landmarks_3d;
 /** The style layer groups the scene's parts adjust while they show (`style_layers` of every entry), with the part's name. */
@@ -262,17 +284,17 @@ const LANDMARKS_FILTER = ["==", ["get", "source"], "landmark"] as unknown as Fil
 const BRIDGE_KINDS = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
 /** `bridges_3d` with its defaults, for what both the 3D layer and the style's lines need. */
 function bridgesOf(scene: Scene3dManifest) {
-  const { source = "mtk", "source-layer": sourceLayer = "road", types = BRIDGE_KINDS, tile_zoom: tileZoom = 14 } = scene.bridges_3d ?? {};
+  const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = BRIDGE_KINDS, tile_zoom: tileZoom = 14 } = scene.bridges_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: BRIDGE_KINDS.filter((k) => types.includes(k)) };
 }
 /** `lifts_3d` with its defaults. */
 function liftsOf(scene: Scene3dManifest) {
-  const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
+  const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
 }
 /** `tunnels_3d` with its defaults. */
 function tunnelsOf(scene: Scene3dManifest) {
-  const { source = "mtk", "source-layer": sourceLayer = "road", types = DEFAULT_TUNNELS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
+  const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = DEFAULT_TUNNELS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: TUNNEL_KINDS.filter((k) => types.includes(k)) };
 }
 /** `symbol-height-offset`, which puts symbols onto a deck, came with MapLibre GL JS 6.6. */
@@ -331,6 +353,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** undefined: the style's own scene. */
   private override: Scene3dManifest | null | undefined;
   private scene: Scene3dManifest | null = null;
+  /** Whether that is not the style's scene but only what lifts its lines off the ground. */
+  private linesOnly = false;
   private lib?: Scene3dLibrary;
   private libPromise?: Promise<Scene3dLibrary>;
   private custom: CustomLayerInterface[] = [];
@@ -458,7 +482,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   /** The scene shown now, or null; a scene with the entry names before 0.8.0 as read with the new ones. */
   getScene(): Scene3dManifest | null {
-    return this.scene;
+    return this.linesOnly ? null : this.scene;
   }
 
   setEnabled(enabled: boolean): void {
@@ -555,7 +579,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   /** `["global-state", "pitch"]` for the scene's opacity fades. Whole degrees: each change is a style update. */
   private syncPitch = () => {
-    if (!this.map || !this.styleReady()) return;
+    if (!this.map || this.linesOnly || !this.styleReady()) return;
     const pitch = Math.round(this.map.getPitch());
     if (pitch === this.pitch) return;
     this.pitch = pitch;
@@ -593,6 +617,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         scene = null;
       }
       if (scene) scene = withCurrentNames(scene);
+      // Without a scene the control stays silent about it: getScene() and the event say null.
+      this.linesOnly = !scene;
+      if (this.enabled && this.options.linesOverTerrain && this.override !== null && isFlat(scene) && map.getSource(ROADS_SOURCE))
+        scene = { version: 1, source: "", ...scene, ...LINES_ONLY };
       this.scene = scene;
       if (scene) {
         this.syncPitch();
@@ -605,7 +633,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     } finally {
       this.building = false;
     }
-    this.fire("scene.change", { scene: this.scene });
+    this.fire("scene.change", { scene: this.getScene() });
   }
 
   private sourceId() {
@@ -766,20 +794,27 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
       this.addTerrainLayer(position, options, "tunnels", tunnelFilter(options.kinds, options.tileZoom), () => {
-        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, lines: this.linesOf(options), opacity, colors });
+        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, lines: this.linesOf(options), models: tunnels_3d.models, opacity, colors });
       });
     }
     if (bridges_3d) {
       const options = bridgesOf(scene);
       this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
         const labels = hasSymbolHeight() ? { labelLayer: bridges_3d["label-layer"] ?? "road_label", onLabels: this.onDeckLabels } : {};
-        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, ...labels, lines: this.linesOf(options), colors: bridges_3d.colors });
+        return new BridgeLayer({
+          id: `${prefix}bridges_3d`,
+          ...options,
+          ...labels,
+          lines: this.linesOf(options),
+          models: bridges_3d.models,
+          colors: bridges_3d.colors,
+        });
       });
     }
     if (lifts_3d) {
       const options = liftsOf(scene);
       this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds, options.tileZoom), () => {
-        return new LiftLayer({ id: `${prefix}lifts_3d`, ...options, colors: lifts_3d.colors });
+        return new LiftLayer({ id: `${prefix}lifts_3d`, ...options, lines: this.linesOf(options), models: lifts_3d.models, colors: lifts_3d.colors });
       });
     }
     this.leaveOutLines();

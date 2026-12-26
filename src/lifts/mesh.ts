@@ -3,7 +3,7 @@ import type { Lift, Support } from "./lifts";
 import { LIFT_PROFILES, type Carrier, type LiftPart, type LiftProfile } from "./types";
 
 /** The parts in the order of their index in the vertices. */
-export const LIFT_PARTS: readonly LiftPart[] = ["pylon", "rope", "cabin", "chair"];
+export const LIFT_PARTS: readonly LiftPart[] = ["pylon", "rope", "cabin", "window", "chair"];
 
 /** Pylons reach this far into the ground, for slopes and for coarser terrain farther away. */
 const FOOT = 3;
@@ -148,7 +148,11 @@ function addCarrier(
     const [long, wide, high] = cabin;
     const hang = carrier === "crate" ? 0.8 : HANG;
     bar(mesh, at(0), at(hang), across(0.12), along(0.12), "chair");
-    box(hang, hang + high, long, wide, "cabin");
+    if (carrier === "crate") return box(hang, hang + high, long, wide, "cabin");
+    // A band of windows all around, below the roof.
+    box(hang, hang + high * 0.18, long, wide, "cabin");
+    box(hang + high * 0.18, hang + high * 0.55, long, wide, "window");
+    box(hang + high * 0.55, hang + high, long, wide, "cabin");
   } else if (carrier === "chair") {
     bar(mesh, at(0), at(HANG), across(0.08), along(0.08), "chair");
     box(HANG, HANG + 0.9, 0.15, 2.2, "chair", -0.3);
