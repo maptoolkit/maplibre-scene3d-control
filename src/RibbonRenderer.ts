@@ -3,7 +3,7 @@ import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec4 a_line; // to the side (2), along, side
-in vec2 a_look; // row of the table, reach on a deck (0: none)
+in vec3 a_look; // row of the table, reach on a deck (0: none, -1: turned to the viewer), rise per metre
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform highp sampler2D u_table;
@@ -24,7 +24,17 @@ void main() {
   float across = v_shape.x * 1.15 + 0.1; // some room for the smooth edge
   v_at = vec2(a_line.z, across * a_line.w);
   vec2 side = a_line.xy * (v_at.y - v_shape.w);
-  gl_Position = hidden ? vec4(2.0, 2.0, 2.0, 1.0) : u_matrix * vec4(a_position.xy + side, a_position.z * u_exaggeration + a_position.w, 1.0);
+  vec4 at = vec4(a_position.xy, a_position.z * u_exaggeration + a_position.w, 1.0);
+  if (hidden) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  else if (v_reach < 0.0) {
+    // Across the line as the screen shows it. A metre at depth w is as long as the rows of the matrix over w.
+    gl_Position = u_matrix * at;
+    vec4 ahead = u_matrix * vec4(a_line.y, -a_line.x, a_look.z * length(a_line.xy), 0.0);
+    vec2 metre = vec2(length(vec3(u_matrix[0].x, u_matrix[1].x, u_matrix[2].x)), length(vec3(u_matrix[0].y, u_matrix[1].y, u_matrix[2].y)));
+    vec2 along = (ahead.xy * gl_Position.w - gl_Position.xy * ahead.w) / metre;
+    float size = length(along);
+    if (size > 0.0) gl_Position.xy += vec2(-along.y, along.x) / size * (v_at.y - v_shape.w) * metre;
+  } else gl_Position = u_matrix * (at + vec4(side, 0.0, 0.0));
 }`;
 const FRAGMENT = `#version 300 es
 precision highp float;
@@ -110,7 +120,7 @@ export class RibbonRenderer {
     for (const [name, size, offset] of [
       ["a_position", 4, 0],
       ["a_line", 4, 4],
-      ["a_look", 2, 8],
+      ["a_look", 3, 8],
     ] as const) {
       const location = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(location);

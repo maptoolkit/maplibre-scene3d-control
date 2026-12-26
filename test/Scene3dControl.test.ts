@@ -297,7 +297,7 @@ describe("Scene3dControl", () => {
   it("rebuilds from the new style on a style switch, and disposes layers the old style took with it", async () => {
     const map = createMap();
     const { load, made } = fakeLibrary();
-    new Scene3dControl({ liftLines: false, library: load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: load }).onAdd(map);
     await flush();
     const before = made.length;
     map.newStyle(
@@ -373,7 +373,7 @@ describe("Scene3dControl", () => {
 
   it("builds a scene a diffed setStyle brings and removes one it takes away", async () => {
     const map = createMap({ metadata: {} });
-    new Scene3dControl({ liftLines: false, library: fakeLibrary().load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: fakeLibrary().load }).onAdd(map);
     await flush();
     expect(map.ids().some((id) => id.startsWith("scene3d-"))).toBe(false);
     map.diffStyle(baseLayers(), { [SCENE3D_METADATA_KEY]: SCENE });
@@ -713,7 +713,7 @@ describe("Scene3dControl", () => {
   it("ignores unknown scene versions", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: { version: 2, source: "x" } } });
-    new Scene3dControl({ liftLines: false, library: fakeLibrary().load }).onAdd(map);
+    new Scene3dControl({ linesOverTerrain: false, library: fakeLibrary().load }).onAdd(map);
     await flush();
     expect(map.ids().some((id) => id.startsWith("scene3d-"))).toBe(false);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsupported scene version 2"));
@@ -843,7 +843,7 @@ describe("Scene3dControl", () => {
         expect(shown({ version: 1, source, building_extruded: {} }).lifted).toEqual([]);
         expect(shown({ version: 1, source, lifts_3d: {} }).lifted).toEqual(["scene3d-lifts_3d"]);
         expect(shown({ version: 1, source, gltf: [] }).lifted).toEqual(ids);
-        expect(shown(undefined, { liftLines: false }).lifted).toEqual([]);
+        expect(shown(undefined, { linesOverTerrain: false }).lifted).toEqual([]);
         expect(shown(undefined, { scene: null }).lifted).toEqual([]);
       });
     });

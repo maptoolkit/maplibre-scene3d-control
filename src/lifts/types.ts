@@ -3,7 +3,7 @@ import type { Piece } from "../MeshLayer";
 import type { Look } from "../styleLines";
 
 /** The parts of a lift that carry a colour of their own. */
-export type LiftPart = "pylon" | "rope" | "cabin" | "chair";
+export type LiftPart = "pylon" | "rope" | "cabin" | "window" | "chair";
 
 /** What hangs on the rope. */
 export type Carrier = "cabin" | "chair" | "bar" | "crate";
@@ -117,7 +117,8 @@ export const DEFAULT_LIFTS: readonly LiftKind[] = ["cable_car", "gondola", "mixe
 export const LIFT_COLORS: Record<LiftPart, string> = {
   pylon: "hsl(225, 5%, 62%)",
   rope: "hsl(225, 5%, 45%)",
-  cabin: "hsl(5, 50%, 58%)",
+  cabin: "hsl(225, 6%, 42%)",
+  window: "hsl(210, 12%, 84%)",
   chair: "hsl(225, 10%, 38%)",
 };
 

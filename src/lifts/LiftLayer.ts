@@ -82,7 +82,7 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
     this.ribbons = all.map(({ kind, supports }) => {
       const sides = sidesOf(supports);
       const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
-      return { points, looks: looks(kind, supports) };
+      return { points, looks: looks(kind, supports), facing: true };
     });
     return new Float32Array(0);
   }

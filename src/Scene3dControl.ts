@@ -206,7 +206,7 @@ export interface Scene3dControlOptions {
    * buildings, landmarks, bridges, tunnels or lifts in its scene, or no scene at all. They are then the lines of the
    * style over and under the terrain, without models (default `true`). Needs the source `mtk` of a Maptoolkit style.
    */
-  liftLines?: boolean;
+  linesOverTerrain?: boolean;
   /** Show the scene right away (default `true`). */
   enabled?: boolean;
   /** Add a 3D button that switches the scene on and off (default `false`: the control has no UI). */
@@ -230,7 +230,7 @@ type ResolvedOptions = Required<Omit<Scene3dControlOptions, "apiKey" | "scene" |
 
 const DEFAULTS: Omit<ResolvedOptions, "library"> = {
   enabled: true,
-  liftLines: true,
+  linesOverTerrain: true,
   button: false,
   minzoom: 12,
   idPrefix: "scene3d-",
@@ -264,7 +264,7 @@ const hasBuildings = (scene: Scene3dManifest) => !!(scene.building_extruded || s
 const usesLibrary = (scene: Scene3dManifest) => !!(scene.building_3d || scene.landmarks_3d || scene.gltf?.length);
 /** The source that bridges, tunnels and lifts come from. */
 const ROADS_SOURCE = "mtk";
-/** What a style without anything in 3D gets on terrain, see `liftLines`. */
+/** What a style without anything in 3D gets on terrain, see `linesOverTerrain`. */
 const LINES_ONLY: Partial<Scene3dManifest> = {
   bridges_3d: { models: false },
   tunnels_3d: { models: false, types: TUNNEL_KINDS },
@@ -619,7 +619,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       if (scene) scene = withCurrentNames(scene);
       // Without a scene the control stays silent about it: getScene() and the event say null.
       this.linesOnly = !scene;
-      if (this.enabled && this.options.liftLines && this.override !== null && isFlat(scene) && map.getSource(ROADS_SOURCE))
+      if (this.enabled && this.options.linesOverTerrain && this.override !== null && isFlat(scene) && map.getSource(ROADS_SOURCE))
         scene = { version: 1, source: "", ...scene, ...LINES_ONLY };
       this.scene = scene;
       if (scene) {

@@ -67,17 +67,17 @@ The file name of the bundled library carries its version, so a new release is a 
 
 ## Options
 
-| Option      | Type                                | Default                | Description                                                                                                                                                            |
-| ----------- | ----------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apiKey`    | `string`                            | —                      | Maptoolkit API key, added to the buildings source URL as `api_key`. Without it the buildings source answers 403.                                                       |
-| `scene`     | `Scene3dManifest \| string \| null` | the style's            | A scene (or its URL) to show instead of the style's own; `null` shows none.                                                                                            |
-| `enabled`   | `boolean`                           | `true`                 | Show the scene right away.                                                                                                                                             |
-| `button`    | `boolean`                           | `false`                | Add a 3D button that switches the scene on and off. Without it the control has no UI.                                                                                  |
-| `liftLines` | `boolean`                           | `true`                 | Bridges, tunnels and aerial lifts leave the ground on terrain also where nothing of the style is in 3D, see [Lines without models](#lines-without-models).             |
-| `minzoom`   | `number`                            | `12`                   | Zoom from which the 3D library is loaded. The buildings source has no tiles below 12.                                                                                  |
-| `modelBase` | `string`                            | document base URL      | Base for relative model URLs.                                                                                                                                          |
-| `library`   | `() => Promise<Scene3dLibrary>`     | the bundled 3D library | Loads the 3D library. Default: `import("@maptoolkit/maplibre-3d-layers")`, in the standalone build the copy next to it. Pass a loader to use another build or version. |
-| `idPrefix`  | `string`                            | `"scene3d-"`           | Prefix of the source and layer ids the control adds.                                                                                                                   |
+| Option             | Type                                | Default                | Description                                                                                                                                                            |
+| ------------------ | ----------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`           | `string`                            | —                      | Maptoolkit API key, added to the buildings source URL as `api_key`. Without it the buildings source answers 403.                                                       |
+| `scene`            | `Scene3dManifest \| string \| null` | the style's            | A scene (or its URL) to show instead of the style's own; `null` shows none.                                                                                            |
+| `enabled`          | `boolean`                           | `true`                 | Show the scene right away.                                                                                                                                             |
+| `button`           | `boolean`                           | `false`                | Add a 3D button that switches the scene on and off. Without it the control has no UI.                                                                                  |
+| `linesOverTerrain` | `boolean`                           | `true`                 | Bridges, tunnels and aerial lifts leave the ground on terrain also where nothing of the style is in 3D, see [Lines without models](#lines-without-models).             |
+| `minzoom`          | `number`                            | `12`                   | Zoom from which the 3D library is loaded. The buildings source has no tiles below 12.                                                                                  |
+| `modelBase`        | `string`                            | document base URL      | Base for relative model URLs.                                                                                                                                          |
+| `library`          | `() => Promise<Scene3dLibrary>`     | the bundled 3D library | Loads the 3D library. Default: `import("@maptoolkit/maplibre-3d-layers")`, in the standalone build the copy next to it. Pass a loader to use another build or version. |
+| `idPrefix`         | `string`                            | `"scene3d-"`           | Prefix of the source and layer ids the control adds.                                                                                                                   |
 
 ## Methods
 
@@ -222,7 +222,7 @@ lifts_3d: {
   "source-layer": "road",        // the default
   types: ["cable_car", "gondola", "mixed_lift", "chair_lift", "goods"], // the default
   tile_zoom: 14,                 // the default: lifts in coarser tiles stay lines
-  colors: { pylon: "hsl(225, 5%, 62%)", rope: "hsl(225, 5%, 45%)", cabin: "hsl(5, 50%, 58%)", chair: "hsl(225, 10%, 38%)" },
+  colors: { pylon: "hsl(225, 5%, 62%)", rope: "hsl(225, 5%, 45%)", cabin: "hsl(225, 6%, 42%)", window: "hsl(210, 12%, 84%)", chair: "hsl(225, 10%, 38%)" },
 }
 ```
 
@@ -234,9 +234,9 @@ MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A sc
 
 ### Lines without models
 
-`models: false` on `bridges_3d`, `tunnels_3d` or `lifts_3d` leaves out decks, piers, portals, pylons and cabins. What remains are the style's own lines at the same heights: a bridge spans the valley, a tunnel shines through the mountain, a lift runs from pylon to pylon, all as wide and coloured as on the flat map.
+`models: false` on `bridges_3d`, `tunnels_3d` or `lifts_3d` leaves out decks, piers, portals, pylons and cabins. What remains are the style's own lines at the same heights: a bridge spans the valley, a tunnel shines through the mountain, a lift runs from pylon to pylon, all as wide and coloured as on the flat map. Lifts turn to the viewer, so that they do not vanish when seen from the side.
 
-A style that has nothing in 3D (no buildings, landmarks, bridges, tunnels or lifts in its scene, or no scene at all) gets this by itself while the map has terrain, from its source `mtk`. The control needs no API key and no 3D library for it, and `getScene()` stays `null`. Switch it off with the option `liftLines: false`; a scene of `null` or `setEnabled(false)` show nothing either.
+A style that has nothing in 3D (no buildings, landmarks, bridges, tunnels or lifts in its scene, or no scene at all) gets this by itself while the map has terrain, from its source `mtk`. The control needs no API key and no 3D library for it, and `getScene()` stays `null`. Switch it off with the option `linesOverTerrain: false`; a scene of `null` or `setEnabled(false)` show nothing either.
 
 ## Requirements
 
