@@ -79,6 +79,8 @@ function createMap({ metadata = { [SCENE3D_METADATA_KEY]: SCENE } as Record<stri
       if (l) l.filter = filter ?? undefined;
     },
     getPitch: () => pitch,
+    hasImage: () => false,
+    addImage: () => {},
     setPitch: (p: number) => {
       pitch = p;
       listeners.get("pitch")?.forEach((f) => f());
@@ -768,6 +770,64 @@ describe("Scene3dControl", () => {
       control.setEnabled(false);
       expect(filterOf(map, "motorway")).toEqual(own);
       expect(map.ids()).not.toContain("scene3d-lifts_3d");
+    });
+
+    describe("labels", () => {
+      const spacing = ["interpolate", ["linear"], ["zoom"], 10, 100, 19, 600];
+      const withLabels = () => {
+        const result = setup();
+        const { map, control } = result;
+        control.setEnabled(false);
+        map.addLayer(
+          { id: "arrow", type: "symbol", source: "mtk", "source-layer": "road", filter: own, layout: { "symbol-placement": "line" } },
+          "place_label",
+        );
+        const text = { "symbol-placement": "line", "symbol-spacing": spacing, "text-field": ["get", "name"], "text-pitch-alignment": "viewport" };
+        map.addLayer({ id: "name", type: "symbol", source: "mtk", "source-layer": "road_label", layout: text }, "place_label");
+        map.addLayer({ id: "junction", type: "symbol", source: "mtk", "source-layer": "road_label", layout: { "text-field": "x" } }, "place_label");
+        control.setEnabled(true);
+        return result;
+      };
+      const copies = (map: ReturnType<typeof createMap>) => map.ids().filter((id) => id.startsWith("scene3d-bridges_3d:"));
+
+      it("copies the symbols along roads for the decks, above the style's own, while the map has terrain", () => {
+        const { map } = withLabels();
+        expect(copies(map)).toEqual([]);
+        map.setTerrain({ source: "dem" });
+        expect(copies(map)).toEqual(["scene3d-bridges_3d:blocker", "scene3d-bridges_3d:arrow", "scene3d-bridges_3d:name"]);
+        expect(map.ids().indexOf("scene3d-bridges_3d:blocker")).toBe(map.ids().indexOf("name") + 1);
+        const name = map.getLayer("scene3d-bridges_3d:name")!;
+        expect(name).toMatchObject({ source: "scene3d-deck_labels", minzoom: 14 });
+        expect(name["source-layer"]).toBeUndefined();
+        expect(name.layout).toEqual({
+          "symbol-placement": "line-center",
+          "symbol-height-anchor": "absolute",
+          "symbol-height-offset": ["get", "scene3d_height"],
+          "text-field": ["get", "name"],
+          "text-pitch-alignment": "map",
+        });
+        // The arrows of a bridge are features of their own: gone from the ground, while the copy keeps the style's filter.
+        expect(JSON.stringify(filterOf(map, "arrow"))).toContain('["get","crossing"],"bridge"');
+        expect(filterOf(map, "scene3d-bridges_3d:arrow")?.[1]).toEqual(own);
+        expect(JSON.stringify(filterOf(map, "scene3d-bridges_3d:arrow"))).not.toContain("crossing");
+        expect(filterOf(map, "name")).toBeUndefined();
+        map.setTerrain(null);
+        expect(copies(map)).toEqual([]);
+        expect(map.getSource("scene3d-deck_labels")).toBeUndefined();
+        expect(filterOf(map, "arrow")).toEqual(own);
+      });
+
+      it("puts them back after a diffed setStyle", () => {
+        const { map } = withLabels();
+        map.setTerrain({ source: "dem" });
+        const style = map.getStyle() as unknown as { layers: Layer[]; metadata: Record<string, unknown> };
+        map.diffStyle(
+          style.layers.filter((l) => l.type !== "custom" && !l.id.startsWith("scene3d-")).map((l) => (l.id === "arrow" ? { ...l, filter: own } : l)),
+          style.metadata,
+        );
+        expect(copies(map)).toHaveLength(3);
+        expect(JSON.stringify(filterOf(map, "arrow"))).toContain('["get","crossing"],"bridge"');
+      });
     });
 
     it("leaves a scene without the entry alone", () => {

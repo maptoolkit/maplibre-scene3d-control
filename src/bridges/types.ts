@@ -123,6 +123,9 @@ const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = 
   steps: { type: "steps" },
 };
 
+/** The `type` of a kind in the tiles. */
+export const typeOf = (kind: BridgeKind) => BRIDGE_TYPES[kind].type;
+
 /** The kind of a bridge in the tiles, if it is one of `kinds`. */
 export function kindOf(properties: Record<string, unknown> | null, kinds: readonly BridgeKind[]): BridgeKind | undefined {
   return kinds.find((k) => {
@@ -175,6 +178,8 @@ export interface BridgePiece {
   ramp?: boolean;
   /** The OSM `layer`: which of two crossing bridges is on top. */
   layer?: number;
+  /** What the tiles say of the road. */
+  properties?: Record<string, unknown>;
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
