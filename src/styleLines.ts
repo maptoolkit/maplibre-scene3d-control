@@ -15,6 +15,10 @@ export const TEXELS = 4;
 const DASHES = 4;
 /** Metres per pixel at zoom 0 on the equator. */
 const EQUATOR_PX = 40075016.686 / 512;
+const metresPerPixel = (zoom: number, latitude: number) => (EQUATOR_PX * Math.cos((latitude * Math.PI) / 180)) / 2 ** zoom;
+/** A line with this share of blur is a shadow or a glow; the lines of routes have soft edges with less. */
+const GLOW = 0.2;
+const isGlow = (blur: number, width: number) => blur > width * GLOW;
 
 type Evaluate = (zoom: number, properties: Record<string, unknown>, globalState: Record<string, unknown>) => unknown;
 type Name = "line-color" | "line-opacity" | "line-width" | "line-gap-width" | "line-blur" | "line-offset" | "line-dasharray" | "line-cap";
@@ -61,8 +65,6 @@ function compile(name: Name, value: unknown): Evaluate {
 interface Drawn {
   id: string;
   matches: (look: Look) => boolean;
-  /** Two lines with a gap between them, or a blurred one: the edges of a road and its shadow. */
-  edge: boolean;
   evaluate: Record<Name, Evaluate>;
   minzoom: number;
   maxzoom: number;
@@ -91,9 +93,8 @@ export class StyleLines {
   /** The properties the layers read: features that agree on them look the same. */
   private readonly keys: string[];
   private readonly known = new Map<string, number[]>();
-  private readonly routes = new Map<number[], number[]>();
   /** What to draw: a layer with the properties of a feature. The order is that of their first use, not of the style. */
-  private readonly entries: { layer: number; properties: Record<string, unknown>; together: number[] }[] = [];
+  private readonly entries: { layer: number; properties: Record<string, unknown> }[] = [];
   /** Whether the values change with the map's global state. */
   readonly usesState: boolean;
   /** Whether any layer draws routes or cycle lanes. */
@@ -112,7 +113,6 @@ export class StyleLines {
       const compiled = featureFilter(filter as never, "filter");
       return {
         id,
-        edge: paint["line-gap-width"] !== undefined || paint["line-blur"] !== undefined,
         matches: ({ properties, tileZoom }) =>
           compiled.filter({ zoom: tileZoom, globalState: this.globalState } as never, { type: LINE_STRING, properties } as never),
         evaluate: Object.fromEntries(
@@ -132,27 +132,28 @@ export class StyleLines {
     if (!lines) {
       lines = [];
       for (let layer = 0; layer < this.layers.length; layer++)
-        if (this.layers[layer].matches(look)) lines.push(this.entries.push({ layer, properties: look.properties, together: lines }) - 1);
+        if (this.layers[layer].matches(look)) lines.push(this.entries.push({ layer, properties: look.properties }) - 1);
       this.known.set(key, lines);
     }
     return lines;
   }
 
-  /**
-   * The lines that draw a route or a cycle lane along a way, with what the style draws over them: a route may be a wide
-   * line below that of its road. Not the edges and the shadow of the road, a deck has its own. None where the style has none.
-   */
-  routesOf(look: Look): number[] {
-    const all = this.linesOf(look);
-    let lines = this.routes.get(all);
-    if (!lines) {
-      const plain = { ...look, properties: pick(look.properties, false) };
-      const drawers = all.map((line) => this.layers[this.entries[line].layer]);
-      const first = drawers.findIndex((layer) => !layer.matches(plain));
-      lines = first < 0 ? [] : all.filter((_, i) => i >= first && !(drawers[i].edge && drawers[i].matches(plain)));
-      this.routes.set(all, lines);
-    }
-    return lines;
+  /** How far (m) the lines of a feature reach to each side of it, without shadows and glows. */
+  reachOf(look: Look, zoom: number, latitude: number, globalState = this.globalState): number {
+    return Math.max(0, ...this.linesOf(look).map((line) => this.edgeOf(line, zoom, latitude, globalState)));
+  }
+
+  private edgeOf(line: number, zoom: number, latitude: number, globalState: Record<string, unknown>): number {
+    const { layer, properties } = this.entries[line];
+    const { evaluate, minzoom, maxzoom } = this.layers[layer];
+    if (zoom < minzoom || zoom >= maxzoom) return 0;
+    const value = (name: Name) => evaluate[name](zoom, properties, globalState);
+    const number = (name: Name) => Number(value(name) ?? 0);
+    const width = number("line-width");
+    const color = value("line-color") as Color | undefined;
+    if (!(width > 0) || !color?.a || !(number("line-opacity") > 0) || isGlow(number("line-blur"), width)) return 0;
+    const gap = number("line-gap-width") / 2;
+    return ((gap > 0 ? gap + width : width / 2) + Math.abs(number("line-offset"))) * metresPerPixel(zoom, latitude);
   }
 
   /** The ids of the layers that draw a feature. */
@@ -171,12 +172,11 @@ export class StyleLines {
 
   /**
    * How every row looks at a zoom, lengths in metres on the ground: premultiplied colour | outer edge, inner edge (a gap),
-   * blur, offset | dashes and gaps in turn | sum of these, 1 for round caps, 1 for a shadow or glow that is mostly blur, outer edge of
-   * the widest line of the feature.
+   * blur, offset | dashes and gaps in turn | sum of these, 1 for round caps, 1 for a shadow or glow that is mostly blur.
    */
   table(zoom: number, latitude: number, globalState = this.globalState): Float32Array {
     const out = new Float32Array(this.entries.length * TEXELS * 4);
-    const metres = (EQUATOR_PX * Math.cos((latitude * Math.PI) / 180)) / 2 ** zoom;
+    const metres = metresPerPixel(zoom, latitude);
     this.entries.forEach(({ layer, properties }, i) => {
       const { evaluate, minzoom, maxzoom } = this.layers[layer];
       if (zoom < minzoom || zoom >= maxzoom) return;
@@ -208,16 +208,13 @@ export class StyleLines {
         out[row + 12] = drawn.reduce((a, b) => a + b, 0);
       }
       out[row + 13] = value("line-cap") === "round" ? 1 : 0;
-      out[row + 14] = blur > width / 2 ? 1 : 0;
-    });
-    this.entries.forEach(({ together }, i) => {
-      out[i * TEXELS * 4 + 15] = Math.max(...together.map((line) => line * TEXELS * 4).map((row) => (out[row + 14] ? 0 : out[row + 4])));
+      out[row + 14] = isGlow(blur, width) ? 1 : 0;
     });
     return out;
   }
 }
 
-/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise, 1 to fit the lines into it. */
+/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise, 1 on a deck as wide as the lines. */
 export const RIBBON_FLOATS = 12;
 
 /** A line's course: `side` points to its left, as long as it takes for the line to keep its width in a bend. */
@@ -236,8 +233,8 @@ export interface Ribbon {
   looks: (Look | undefined)[];
   /** On a deck: how far (m) to each side of the middle. Shadows and glows of the style are left out there. */
   reach?: number;
-  /** On the deck of a road, which is the road's surface itself: only {@link StyleLines.routesOf}, narrowed so that all fits onto the deck. */
-  routes?: boolean;
+  /** On a deck that is as wide as the lines: only shadows and glows are left out. */
+  whole?: boolean;
   /** Turned to the viewer all along, not lying flat: a line in the air, which would vanish when seen from the side. */
   facing?: boolean;
 }
@@ -262,7 +259,7 @@ export function sidesOf(line: { x: number; y: number }[]): Point[] {
 /** One vertex list for all ribbons, see RIBBON_FLOATS; triangles, in the order in which the style draws its layers. */
 export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array {
   const byLayer = new Map<number, number[]>();
-  for (const { points, looks, reach = 0, routes, facing } of ribbons) {
+  for (const { points, looks, reach = 0, whole, facing } of ribbons) {
     /** How much the line rises per metre at each point, the same for the stretches that meet there. */
     const rises = points.map((_, i) => {
       const [a, b] = [points[Math.max(0, i - 1)], points[Math.min(points.length - 1, i + 1)]];
@@ -271,7 +268,7 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
     for (let i = 1; i < points.length; i++) {
       const look = looks[i - 1];
       if (!look) continue;
-      for (const line of routes ? lines.routesOf(look) : lines.linesOf(look)) {
+      for (const line of lines.linesOf(look)) {
         const order = lines.orderOf(line);
         let out = byLayer.get(order);
         if (!out) byLayer.set(order, (out = []));
@@ -285,7 +282,7 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
           [b, -1],
         ] as const) {
           const p = points[j];
-          out.push(p.x, p.y, p.base, p.offset, p.side[0], p.side[1], p.at, s, line, facing ? -1 : reach, rises[j], routes ? 1 : 0);
+          out.push(p.x, p.y, p.base, p.offset, p.side[0], p.side[1], p.at, s, line, facing ? -1 : reach, rises[j], whole ? 1 : 0);
         }
       }
     }

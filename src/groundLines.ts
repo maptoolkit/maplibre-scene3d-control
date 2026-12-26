@@ -9,8 +9,11 @@ const ALONG = 0.9;
 /** Less than this (m) left of a line is a scrap at a joint. */
 const SCRAP_M = 1.5;
 const CELL_M = 24;
-/** A deck this far (m) above the ground shows the way under it as a second one. */
+/** A deck this far (m) above the ground shows the way under it as a second one. Up to there the two lie on each other. */
 const APART_M = 0.4;
+
+/** ... and only from this distance (m) on it goes: before that it closes the joint between the deck and the ground. */
+const JOINT_M = 0.3;
 
 /** The filters of the layers may ask for the zoom. */
 const MAX_ZOOM = 24;
@@ -33,8 +36,17 @@ export function overhangs(bridges: Bridge[], exaggeration: number): Point[][] {
     ([0, 1] as const).flatMap((end) => {
       if (!abutment[end] || !approach[end]) return [];
       const on = stations.filter(({ at }) => (end ? length - at : at) <= approach[end] + 0.5);
-      const apart = on.some(({ base, camber, ground }) => (base - ground) * exaggeration + camber > APART_M);
-      return apart && on.length > 1 ? [on.map(({ x, y }): Point => [x, y])] : [];
+      if (end) on.reverse(); // from the abutment on
+      const gaps = on.map(({ base, camber, ground }) => (base - ground) * exaggeration + camber);
+      if (on.length < 2 || !gaps.some((gap) => gap > APART_M)) return [];
+      const first = gaps.findIndex((gap) => gap > JOINT_M);
+      const points = on.slice(first).map(({ x, y }): Point => [x, y]);
+      if (first > 0) {
+        const [a, b] = [on[first - 1], on[first]];
+        const t = Math.max(0, JOINT_M - gaps[first - 1]) / (gaps[first] - gaps[first - 1]);
+        points.unshift([a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t]);
+      }
+      return points.length > 1 ? [points] : [];
     }),
   );
 }

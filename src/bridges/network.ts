@@ -29,8 +29,12 @@ const STEPS_ON_SLOPE_M = 2;
 const RAMP_WEIGHT = 1e-3;
 /** Bridges that leave a common end like this (cosine) run side by side. */
 const SAME_WAY = 0.9;
+/** ... and where a way on the ground goes on at that end, up to this much apart they both end there. */
+const FORK = 0.5;
 /** Over this length (m) behind the approach the deck gets to its full distance from the terrain. */
 const RISE_M = 10;
+/** The deck of a track or path does not look like the ground: it comes out of the terrain within this length (m), or the terrain would fray its end. */
+const EMERGE_M = 4;
 /** The deck stays this far (m) above the terrain between its ends. */
 const DECK_ABOVE_GROUND_M = 0.3;
 
@@ -217,6 +221,8 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   }
 
   // Bridges side by side that meet at their end, as tracks at a switch: each has an end of its own, or neither would go on to the bank.
+  const tips = new Grid<{ p: Point; family?: string }>(SNAP_M);
+  for (const { points, family } of ways) for (const p of [points[0], points[points.length - 1]]) tips.add(...p, { p, family });
   nodes.forEach((node, n) => {
     if (node.edges.size < 2 || node.open || ringEnds.has(n)) return;
     const away = [...node.edges].map((i) => {
@@ -225,7 +231,9 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
       const d = distance(a, b) || 1;
       return [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
     });
-    if (away.some(([x, y]) => x * away[0][0] + y * away[0][1] < SAME_WAY)) return;
+    const goesOn = tips.near(...node.point).some(({ p, family }) => family === node.family && distance(p, node.point) < SNAP_M);
+    const apart = goesOn ? FORK : SAME_WAY;
+    if (away.some(([x, y], i) => away.some(([u, v], j) => j < i && x * u + y * v < apart))) return;
     for (const i of [...node.edges].slice(1)) {
       node.edges.delete(i);
       const { nodes: own } = edges[i]!;
@@ -368,7 +376,21 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     shareDecks(bridges, roadDecks(bridges));
   }
   lowerDecks(bridges, ends);
+  bridges.forEach(emerge);
   return bridges;
+}
+
+/** Stations where the deck of a track or path has come out of the terrain, see EMERGE_M. */
+function emerge({ kind, stations, length, abutment, approach }: Bridge) {
+  if (familyOf(kind) === "road") return;
+  for (const end of [1, 0] as const) {
+    const i = end ? stations.length - 1 : 1;
+    const [a, b] = [stations[i - 1], stations[i]];
+    if (!abutment[end] || !approach[end] || b.at - a.at < EMERGE_M * 1.2) continue;
+    const at = end ? length - EMERGE_M : EMERGE_M;
+    const mix = (key: "x" | "y" | "ground" | "base" | "camber") => a[key] + ((b[key] - a[key]) * (at - a.at)) / (b.at - a.at);
+    stations.splice(i, 0, { ...b, at, x: mix("x"), y: mix("y"), ground: mix("ground"), base: mix("base"), camber: mix("camber") });
+  }
 }
 
 /**
@@ -465,8 +487,9 @@ function crossesWays(bridges: Bridge[], ways: Road[]): Set<Bridge> {
 }
 
 /** From 0 at an abutment to 1 a little behind the approach: the deck comes out of the terrain there without a step. */
-export function rising({ abutment, approach, length }: Bridge, at: number): number {
-  const share = (end: 0 | 1, away: number) => (abutment[end] && approach[end] ? Math.min(1, away / (approach[end] + RISE_M)) : 1);
+export function rising({ kind, abutment, approach, length }: Bridge, at: number): number {
+  const over = (end: 0 | 1) => (familyOf(kind) === "road" ? approach[end] + RISE_M : EMERGE_M);
+  const share = (end: 0 | 1, away: number) => (abutment[end] && approach[end] ? Math.min(1, away / over(end)) : 1);
   return Math.min(share(0, at), share(1, length - at));
 }
 const aboveGround = (bridge: Bridge, { at }: Station) => DECK_ABOVE_GROUND_M * rising(bridge, at);
