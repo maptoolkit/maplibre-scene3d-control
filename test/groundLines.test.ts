@@ -23,9 +23,9 @@ describe("cutter", () => {
     expect(isCut).toBe(true);
     expect(rest).toHaveLength(2);
     expect(rest[0][0]).toEqual([0, 0]);
-    expect(rest[0].at(-1)![0]).toBeCloseTo(100, 0);
+    expect(rest[0][rest[0].length - 1][0]).toBeCloseTo(100, 0);
     expect(rest[1][0][0]).toBeCloseTo(160, 0);
-    expect(rest[1].at(-1)).toEqual([300, 0]);
+    expect(rest[1][rest[1].length - 1]).toEqual([300, 0]);
   });
 
   it("leaves nothing of a line that is all under the deck, and no scraps", () => {
