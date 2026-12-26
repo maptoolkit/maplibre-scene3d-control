@@ -1,5 +1,5 @@
 import { MeshBuilder as Builder, type Vec, type Vertex } from "../mesh";
-import { closest, familyOf, Grid, rising, type Bridge } from "./network";
+import { BESIDE_DECK_M, closest, familyOf, Grid, rising, type Bridge } from "./network";
 import { sidesOf, type Ribbon } from "../styleLines";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
@@ -35,6 +35,11 @@ const PIER_ROW = 30;
 const PIER_GAP = 0.5;
 /** From the middle of a track to its rail (m). */
 const RAIL_M = 0.75;
+/** What fills the gap to a road that is drawn narrower lies this far (m) under its surface and reaches this far below it. */
+const FILL_BELOW = 0.15;
+const FILL_UNDER = 1;
+/** ... and runs along it like this (cosine). */
+const ALONG = 0.9;
 /** Steps (m) in which a pier moves along its bridge to find a free place. */
 const PIER_STEP = 2;
 /** Below this height above the ground a pier would not show. */
@@ -155,6 +160,13 @@ function block(mesh: MeshBuilder, f: Frame, along: [number, number], halfWidth: 
 }
 
 /** Deck, girder, parapets and rails: a cross-section drawn along the bridge. */
+/** From the edge of a deck to that of the road or sidewalk beside it, and the height of that one. */
+interface Gap {
+  width: number;
+  base: number;
+  offset: number;
+}
+
 function addDeck(
   mesh: MeshBuilder,
   bridge: Bridge,
@@ -163,6 +175,7 @@ function addDeck(
   depth: number,
   parapets: [left: boolean, right: boolean][],
   onRoad: boolean[],
+  gaps: [left: Gap | undefined, right: Gap | undefined][],
 ) {
   const profile: BridgeProfile = BRIDGE_PROFILES[bridge.kind];
   const { height, width } = profile.parapet;
@@ -192,6 +205,17 @@ function addDeck(
       const out: Vec = [a.left[0] * side, a.left[1] * side, up];
       mesh.quad(beside(a, ...p), beside(a, ...q), beside(b, ...q), beside(b, ...p), out, part);
     }
+    // Between a sidewalk and the road beside it.
+    if (familyOf(bridge.kind) !== "path") continue;
+    ([1, -1] as const).forEach((s, k) => {
+      const [from, to] = [gaps[i - 1][k], gaps[i][k]];
+      if (!from || !to || (from.width <= 0 && to.width <= 0)) return;
+      const at = (f: Frame, gap: Gap, out: number): Vertex => {
+        const [x, y] = beside(f, s * (half + out * (Math.max(0, gap.width) + FILL_UNDER)), 0);
+        return [x, y, gap.base, gap.offset - FILL_BELOW];
+      };
+      mesh.quad(at(a, from, 0), at(a, from, 1), at(b, to, 1), at(b, to, 0), [0, 0, 1], "structure");
+    });
   }
 }
 
@@ -300,6 +324,26 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: Sprea
     return true;
   };
 
+  /** The road to a sidewalk on this side of it, or the sidewalk to a road: one bridge in reality, whatever is drawn between them. */
+  const gapTo = (bridge: Bridge, f: Frame, half: number, sign: 1 | -1): Gap | undefined => {
+    const family = familyOf(bridge.kind);
+    if (family === "track") return;
+    let nearest: Gap | undefined;
+    for (const { owner, half: other, a, b } of grid.near(f.x, f.y)) {
+      if (familyOf(owner.kind) !== (family === "road" ? "path" : "road")) continue;
+      const [dx, dy] = [b.x - a.x, b.y - a.y];
+      if (Math.abs(dx * f.dir[0] + dy * f.dir[1]) < ALONG * Math.hypot(dx, dy)) continue;
+      const { t, d } = closest([f.x, f.y], [a.x, a.y], [b.x, b.y]);
+      if (d > (bridge.width + owner.width) / 2 + BESIDE_DECK_M) continue;
+      if (((a.x + dx * t - f.x) * f.left[0] + (a.y + dy * t - f.y) * f.left[1]) * sign < ALONG * d) continue;
+      const [base, offset] = [a.base + (b.base - a.base) * t, a.deck + (b.deck - a.deck) * t];
+      if (Math.abs(base + offset - f.base - f.deck) > 1.5) continue;
+      const width = d - half - other;
+      if (!nearest || width < nearest.width) nearest = { width, base, offset };
+    }
+    return nearest;
+  };
+
   /** Whether a track in a road has the road's deck under it. */
   const isOnRoad = (bridge: Bridge, f: Frame) =>
     isInRoad(bridge) &&
@@ -341,6 +385,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: Sprea
     const spans = length <= profile.freeSpan ? 1 : Math.ceil(length / target);
     const depth = arched ? SLAB + 0.8 : Math.min(profile.depth ?? 3, Math.max(1.2, length / spans / 18));
 
+    const gaps = frames.map((f): [Gap | undefined, Gap | undefined] => [gapTo(bridge, f, half, 1), gapTo(bridge, f, half, -1)]);
     addDeck(
       mesh,
       bridge,
@@ -350,9 +395,10 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: Sprea
       frames.map((f, i) => {
         const s = bridge.stations[i].at;
         const low = (s < before || s > bridge.length - after) && f.base + f.deck - f.ground < PARAPET_FROM;
-        return [!low && isEdge(bridge, f, half), !low && isEdge(bridge, f, -half)];
+        return [!low && !gaps[i][0] && isEdge(bridge, f, half), !low && !gaps[i][1] && isEdge(bridge, f, -half)];
       }),
       frames.map((f) => isOnRoad(bridge, f)),
+      gaps,
     );
 
     if (bridge.carried) continue;
