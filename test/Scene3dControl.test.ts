@@ -181,6 +181,25 @@ describe("Scene3dControl", () => {
     expect(control.getScene()).toBe(SCENE);
   });
 
+  it("keeps scattered trees off roads and buildings, unless the scene or the option says otherwise", async () => {
+    const tree = { models: ["tree"], source: "mtk", "source-layer": "natural" };
+    const scene: Scene3dManifest = {
+      ...SCENE,
+      gltf: [
+        { id: "a", ...tree },
+        { id: "b", ...tree, avoid: [] },
+      ],
+    };
+    const avoided = async (options = {}) => {
+      const { load, made } = fakeLibrary();
+      new Scene3dControl({ library: load, ...options }).onAdd(createMap({ metadata: { [SCENE3D_METADATA_KEY]: scene } }));
+      await flush();
+      return made.slice(-2).map((m) => (m.options.avoid as { "source-layer": string }[] | undefined)?.map((a) => a["source-layer"]));
+    };
+    expect(await avoided()).toEqual([["road", "building"], []]);
+    expect(await avoided({ keepRoadsClear: false })).toEqual([undefined, []]);
+  });
+
   it("puts a layer right below the style layer its position names, under the labels when the style lacks it", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const scene: Scene3dManifest = {

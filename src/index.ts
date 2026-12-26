@@ -11,3 +11,4 @@ export type {
   Scene3dSplit,
   Scene3dControlEventType,
 } from "./Scene3dControl";
+export type { Scene3dAvoid } from "./avoid";

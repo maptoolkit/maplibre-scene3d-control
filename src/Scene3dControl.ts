@@ -12,6 +12,7 @@ import type {
   MapSourceDataEvent,
   SymbolLayerSpecification,
 } from "maplibre-gl";
+import { DEFAULT_AVOID, type Scene3dAvoid } from "./avoid";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
 import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
@@ -50,6 +51,11 @@ export interface Scene3dGltfLayer {
   paint?: Record<string, Expression>;
   lighting?: { ambient?: number; directional?: number; environment?: number };
   maxInstances?: number;
+  /**
+   * What models scattered over areas and along lines keep clear of. Left out: the roads, paths and buildings of the source
+   * `mtk`, see {@link Scene3dControlOptions.keepRoadsClear}. An empty list switches that off for this layer.
+   */
+  avoid?: Scene3dAvoid[];
   doubleSided?: boolean;
 }
 
@@ -207,6 +213,11 @@ export interface Scene3dControlOptions {
    * style over and under the terrain, without models (default `true`). Needs the source `mtk` of a Maptoolkit style.
    */
   linesOverTerrain?: boolean;
+  /**
+   * Whether scattered trees keep off the roads, paths and buildings in a wood (default `true`). `false` leaves it to what
+   * the scene itself names in `avoid`.
+   */
+  keepRoadsClear?: boolean;
   /** Show the scene right away (default `true`). */
   enabled?: boolean;
   /** Add a 3D button that switches the scene on and off (default `false`: the control has no UI). */
@@ -231,6 +242,7 @@ type ResolvedOptions = Required<Omit<Scene3dControlOptions, "apiKey" | "scene" |
 const DEFAULTS: Omit<ResolvedOptions, "library"> = {
   enabled: true,
   linesOverTerrain: true,
+  keepRoadsClear: true,
   button: false,
   minzoom: 12,
   idPrefix: "scene3d-",
@@ -762,7 +774,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         const picked = ids ?? Object.keys(library);
         const models = Object.fromEntries(picked.filter((m) => library[m]).map((m) => [m, this.modelUrl(library[m])]));
         if (!Object.keys(models).length) continue;
-        add(new lib.GltfLayer({ id: `${p}${id}`, models, ...options }), position);
+        const avoid = this.options.keepRoadsClear && options.source === ROADS_SOURCE ? { avoid: DEFAULT_AVOID } : {};
+        add(new lib.GltfLayer({ id: `${p}${id}`, models, ...avoid, ...options }), position);
       }
     } finally {
       this.building = false;
