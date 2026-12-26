@@ -19,7 +19,7 @@ import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
 import { StyleLines } from "./styleLines";
-import { BRIDGE_PROFILES, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
+import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -373,7 +373,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** The symbols for the decks of the bridges, and the layers that draw them: copies of the style's with other heights. */
   private deckLabels = NO_LABELS;
   private labelLayers: string[] = [];
-  /** The style's line layers (and those with arrows) that leave out what is drawn in 3D. */
+  /** The style's line layers (and those with arrows or the outlines of bridges) that leave out what is drawn in 3D. */
   private replacedLines: { id: string; without: unknown[] }[] = [];
   /** The style's own lines per source layer, for what is drawn in 3D as the style draws it. */
   private styleLines = new Map<string, { key: string; lines: StyleLines }>();
@@ -867,7 +867,14 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
-  private notIn3D({ type, source, "source-layer": sourceLayer }: SourceLayerSpecification): unknown[] | undefined {
+  private notIn3D(layer: SourceLayerSpecification): unknown[] | undefined {
+    const { type, source, "source-layer": sourceLayer } = layer;
+    if (type === "fill") {
+      // The outline of a bridge from above: without the road on it, a pale strip at the bottom of the valley.
+      const bridges = this.terrainLayers.some((l) => l.source === source && l.sourceLayer === sourceLayer && l.layer instanceof BridgeLayer);
+      if (!bridges || !JSON.stringify(layer.filter ?? null).includes('"bridge"')) return undefined;
+      return ["!", bridgeAreaFilter(bridgesOf(this.scene!).tileZoom)];
+    }
     const filters = this.terrainLayers
       .filter(
         (l) =>
@@ -893,8 +900,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     try {
       this.replacedLines = [];
       for (const layer of map.getStyle().layers) {
-        if ((layer.type !== "line" && layer.type !== "symbol") || layer.id.startsWith(this.options.idPrefix)) continue;
-        const without = this.notIn3D(layer);
+        if (!["line", "symbol", "fill"].includes(layer.type) || layer.id.startsWith(this.options.idPrefix)) continue;
+        const without = this.notIn3D(layer as SourceLayerSpecification);
         if (!without) continue;
         const { id } = layer;
         if (!this.leavesOut(id, without)) {
