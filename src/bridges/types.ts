@@ -155,6 +155,9 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): Fi
   ] as unknown as FilterSpecification;
 }
 
+/** The outlines of bridges (`man_made=bridge`) in the same tiles: they lie on the ground, which the bridges leave. */
+export const bridgeAreaFilter = (tileZoom: number) => ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "type"], "bridge"]];
+
 /** Steps on the ground; those that end where a path's bridge does lead up to it. */
 export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
 

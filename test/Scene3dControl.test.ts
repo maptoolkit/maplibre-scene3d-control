@@ -762,6 +762,20 @@ describe("Scene3dControl", () => {
       expect(filterOf(map, "motorway")).toEqual(own);
     });
 
+    it("takes the outlines of bridges off the ground as well, and no other area", () => {
+      const { map, control } = setup();
+      const area = ["==", ["get", "type"], "bridge"];
+      control.setEnabled(false);
+      map.addLayer({ id: "bridge_area", type: "fill", source: "mtk", "source-layer": "road", filter: area }, "road_label");
+      map.addLayer({ id: "square", type: "fill", source: "mtk", "source-layer": "road", filter: own }, "road_label");
+      control.setEnabled(true);
+      map.setTerrain({ source: "dem" });
+      expect(filterOf(map, "bridge_area")).toEqual(["all", area, ["!", ["all", [">=", ["zoom"], 14], area]]]);
+      expect(filterOf(map, "square")).toEqual(own);
+      map.setTerrain(null);
+      expect(filterOf(map, "bridge_area")).toEqual(area);
+    });
+
     it("puts the road lines back when the scene goes", () => {
       const { map, control } = setup();
       map.setTerrain({ source: "dem" });
