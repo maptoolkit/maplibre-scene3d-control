@@ -163,13 +163,13 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
 /** Whether it is a track in a road: that has no deck of its own. */
 const isInRoad = ({ carried, kind }: Bridge) => carried && familyOf(kind) === "track";
 
-/** The course of the style's lines on a deck. */
-export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"]): Ribbon {
+/** The course of the style's lines on a deck, or where it would be: `bare`. */
+export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"], bare = false): Ribbon {
   const { frames } = framesOf(bridge);
   const sides = sidesOf(bridge.stations);
   const above = isInRoad(bridge) ? ABOVE_OTHER_DECK : ABOVE_DECK;
   const points = frames.map(({ x, y, base, deck }, i) => ({ x, y, base, offset: deck + above, side: sides[i], at: bridge.stations[i].at }));
-  return { points, looks, reach: bridge.width / 2 - BRIDGE_PROFILES[bridge.kind].parapet.width };
+  return { points, looks, reach: bare ? undefined : bridge.width / 2 - BRIDGE_PROFILES[bridge.kind].parapet.width };
 }
 
 /** The solid stretch at an end of the bridge, walls down into the ground on both sides. */

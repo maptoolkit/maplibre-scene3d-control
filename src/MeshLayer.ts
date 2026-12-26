@@ -26,6 +26,8 @@ export interface TileOptions {
   tileZoom: number;
   /** The style's own lines of these tiles, for what is drawn as the style draws it. */
   lines?: () => StyleLines;
+  /** `false`: only the lines of the style over and under the terrain, nothing built around them. */
+  models?: boolean;
 }
 
 /** A line as one tile holds it. */

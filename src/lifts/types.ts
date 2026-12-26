@@ -1,5 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
 import type { Piece } from "../MeshLayer";
+import type { Look } from "../styleLines";
 
 /** The parts of a lift that carry a colour of their own. */
 export type LiftPart = "pylon" | "rope" | "cabin" | "chair";
@@ -131,6 +132,6 @@ export function liftFilter(kinds: readonly LiftKind[], tileZoom: number): Filter
 }
 
 /** A line of a lift as one tile holds it. */
-export interface LiftPiece extends Piece {
+export interface LiftPiece extends Piece, Look {
   kind: LiftKind;
 }

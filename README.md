@@ -73,6 +73,7 @@ The file name of the bundled library carries its version, so a new release is a 
 | `scene`     | `Scene3dManifest \| string \| null` | the style's            | A scene (or its URL) to show instead of the style's own; `null` shows none.                                                                                            |
 | `enabled`   | `boolean`                           | `true`                 | Show the scene right away.                                                                                                                                             |
 | `button`    | `boolean`                           | `false`                | Add a 3D button that switches the scene on and off. Without it the control has no UI.                                                                                  |
+| `liftLines` | `boolean`                           | `true`                 | Bridges, tunnels and aerial lifts leave the ground on terrain also where nothing of the style is in 3D, see [Lines without models](#lines-without-models).             |
 | `minzoom`   | `number`                            | `12`                   | Zoom from which the 3D library is loaded. The buildings source has no tiles below 12.                                                                                  |
 | `modelBase` | `string`                            | document base URL      | Base for relative model URLs.                                                                                                                                          |
 | `library`   | `() => Promise<Scene3dLibrary>`     | the bundled 3D library | Loads the 3D library. Default: `import("@maptoolkit/maplibre-3d-layers")`, in the standalone build the copy next to it. Pass a loader to use another build or version. |
@@ -230,6 +231,12 @@ lifts_3d: {
 - A lift keeps its pylons when only a part of it is loaded any more. Below zoom 17 ropes, pylons and cabins are drawn thicker than they are built, so that a lift can still be made out.
 
 MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A scene that changes on its own, with the rest of the style unchanged, therefore never reaches the control that way: pass it with `setScene()` or use `setStyle` with `diff: false`.
+
+### Lines without models
+
+`models: false` on `bridges_3d`, `tunnels_3d` or `lifts_3d` leaves out decks, piers, portals, pylons and cabins. What remains are the style's own lines at the same heights: a bridge spans the valley, a tunnel shines through the mountain, a lift runs from pylon to pylon, all as wide and coloured as on the flat map.
+
+A style that has nothing in 3D (no buildings, landmarks, bridges, tunnels or lifts in its scene, or no scene at all) gets this by itself while the map has terrain, from its source `mtk`. The control needs no API key and no 3D library for it, and `getScene()` stays `null`. Switch it off with the option `liftLines: false`; a scene of `null` or `setEnabled(false)` show nothing either.
 
 ## Requirements
 
