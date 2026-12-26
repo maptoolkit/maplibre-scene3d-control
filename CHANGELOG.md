@@ -1,5 +1,19 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.12.0
+
+### Minor Changes
+
+- 174688c: `bridges_3d`: arrows, street names and shields of the style lie on the decks of the 3D bridges instead of on the ground below (MapLibre GL JS 6.6 or newer; with an older one nothing changes). `bridges_3d["label-layer"]` names the source layer of the names, default `road_label`.
+- a261b8d: `bridges_3d`: decks are level with the road at their ends. Where the terrain has already fallen at the end of a bridge, the deck goes on to the top of the bank instead of starting at its foot, and bridges over water no longer rise in a hump.
+- 8e3e612: `models: false` on `bridges_3d`, `tunnels_3d` and `lifts_3d` draws only the style's own lines over and under the terrain. On terrain, a style with nothing in 3D now gets that by itself; the option `linesOverTerrain: false` keeps its bridges, tunnels and lifts on the ground.
+- 7d776d3: `bridges_3d`: tracks and paths on the decks are the style's own lines, so a railway is one line instead of two rails. `colors.rail` is no longer read. The 3D library is only loaded for scenes with buildings, landmarks or vegetation, no longer for one with nothing but bridges, tunnels or lifts. The outline of a bridge no longer stays behind on the ground as a pale strip.
+- 8796ebb: New scene entry `tunnels_3d`: with terrain on, tunnels run through the mountain instead of over it, with a portal where the road enters the slope. In between the style's own lines shine through the ground, a railway dashed and a road as a white shimmer in the Summer style.
+
+### Patch Changes
+
+- 8e3e612: The cabins of aerial lifts are dark grey with a light band of windows instead of red. `lifts_3d.colors` takes the colour of the band as `window`.
+
 ## 0.11.0
 
 ### Minor Changes
