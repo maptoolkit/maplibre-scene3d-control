@@ -112,18 +112,23 @@ describe("buildBridges", () => {
     for (const s of bridge.stations.slice(1, -1)) expect(s.base).toBeGreaterThan(s.ground);
   });
 
-  it("rises over flat ground no steeper than its grade", () => {
-    const [bridge] = buildBridges(
-      [
-        piece([
-          [0, 0],
-          [100, 0],
-        ]),
-      ],
-      () => 0,
-    );
-    const { stations } = bridge;
-    expect(Math.max(...stations.map((s) => s.camber))).toBeGreaterThan(1);
+  it("rises over a road on flat ground no steeper than its grade, and stays all but level over water", () => {
+    const over = (...points: Point[]) =>
+      buildBridges(
+        [
+          piece([
+            [0, 0],
+            [100, 0],
+          ]),
+        ],
+        () => 0,
+        undefined,
+        [{ points, width: 11, family: "road" }],
+      )[0].stations;
+    const highest = (of: ReturnType<typeof over>) => Math.max(...of.map((s) => s.camber));
+    const stations = over([50, -80], [50, 80]);
+    expect(highest(stations)).toBeGreaterThan(1);
+    expect(highest(over([150, -80], [150, 80]))).toBeLessThan(0.5);
     for (let i = 1; i < stations.length; i++)
       expect(Math.abs(stations[i].camber - stations[i - 1].camber) / (stations[i].at - stations[i - 1].at)).toBeLessThan(0.041);
   });
@@ -441,6 +446,7 @@ describe("approaches", () => {
       [400, 0],
       [410, 0],
       [450, 20],
+      [500, 20],
     ]);
     const b = build(before, bend);
     expect(b.approach[0]).toBeCloseTo(32);
@@ -492,6 +498,60 @@ describe("approaches", () => {
       [-25, 50],
     ]);
     expect(build(before, cross).approach[0]).toBeCloseTo(14);
+  });
+
+  describe("on a bank", () => {
+    /** A cutting of 5 m between the ends of the bridge whose edges the terrain rounds off, 20 m into the road. */
+    const cutting = (x: number) => 95 + 5 * Math.min(1, Math.max(0, (Math.abs(x - 200) - 190) / 30));
+    const over = (ground: (x: number, y: number) => number, ...ways: Road[]) => buildBridges([bridge], ground, undefined, ways)[0];
+    const start = (b: ReturnType<typeof over>) => b.stations[0];
+
+    it("goes on to where the road is level", () => {
+      const steep = (x: number) => (x > -36 && x < 436 ? 95 : 100);
+      for (const ground of [cutting, steep]) {
+        const b = over(ground, before);
+        expect(start(b).base).toBeCloseTo(100, 0);
+        expect(b.approach[0]).toBeLessThan(56);
+      }
+    });
+
+    it("does so past a junction", () => {
+      const side = road([
+        [-4, 0],
+        [-4, 80],
+      ]);
+      const parts = [
+        road([
+          [0, 0],
+          [-4, 0],
+        ]),
+        road([
+          [-4, 0],
+          [-200, 0],
+        ]),
+      ];
+      expect(start(over(cutting, side, ...parts)).base).toBeCloseTo(100, 0);
+    });
+
+    it("leaves a road that slopes down to its bridge alone", () => {
+      const slope = (x: number) => (x < 0 ? 95 - x * 0.09 : 95);
+      expect(over(slope, before).approach[0]).toBeCloseTo(32);
+    });
+
+    it("shares the way with a bridge that comes from the other side", () => {
+      const short = road([
+        [-30, 0],
+        [0, 0],
+      ]);
+      const other = piece([
+        [-30, 0],
+        [-200, 0],
+      ]);
+      const bridges = buildBridges([bridge, other], cutting, undefined, [short]);
+      expect(bridges[0].approach[0]).toBeCloseTo(15);
+      expect(bridges[0].approach[0] + bridges[1].approach[0]).toBeLessThanOrEqual(30);
+      expect(over(cutting, short).approach[0]).toBeGreaterThan(15);
+    });
   });
 
   it("puts the end of the deck under the ground", () => {
