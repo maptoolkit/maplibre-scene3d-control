@@ -1,0 +1,184 @@
+import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
+
+const VERTEX = `#version 300 es
+in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
+in vec4 a_line; // to the side (2), along, side
+in vec2 a_look; // row of the table, reach on a deck (0: none)
+uniform mat4 u_matrix;
+uniform float u_exaggeration;
+uniform highp sampler2D u_table;
+flat out vec4 v_color;
+flat out vec4 v_shape;
+flat out vec4 v_dashes;
+flat out vec4 v_more;
+flat out float v_reach;
+out vec2 v_at; // along, across
+void main() {
+  int row = int(a_look.x + 0.5);
+  v_color = texelFetch(u_table, ivec2(0, row), 0);
+  v_shape = texelFetch(u_table, ivec2(1, row), 0);
+  v_dashes = texelFetch(u_table, ivec2(2, row), 0);
+  v_more = texelFetch(u_table, ivec2(3, row), 0);
+  v_reach = a_look.y;
+  bool hidden = v_color.a == 0.0 || (v_reach > 0.0 && v_more.z > 0.5);
+  float across = v_shape.x * 1.15 + 0.1; // some room for the smooth edge
+  v_at = vec2(a_line.z, across * a_line.w);
+  vec2 side = a_line.xy * (v_at.y - v_shape.w);
+  gl_Position = hidden ? vec4(2.0, 2.0, 2.0, 1.0) : u_matrix * vec4(a_position.xy + side, a_position.z * u_exaggeration + a_position.w, 1.0);
+}`;
+const FRAGMENT = `#version 300 es
+precision highp float;
+flat in vec4 v_color;
+flat in vec4 v_shape;
+flat in vec4 v_dashes;
+flat in vec4 v_more;
+flat in float v_reach;
+in vec2 v_at;
+uniform float u_opacity;
+out vec4 color;
+// How far a point along the line is from the next dash; negative inside one.
+float toDash(float from, float dash, float at) { return max(from - at, at - from - dash); }
+void main() {
+  float across = abs(v_at.y);
+  vec2 pixel = max(fwidth(v_at), vec2(1e-4)); // before any branch
+  if (v_reach > 0.0 && abs(v_at.y - v_shape.w) > v_reach) discard;
+  float blur = v_shape.z + pixel.y;
+  float alpha = clamp((v_shape.x + pixel.y * 0.5 - across) / blur, 0.0, 1.0);
+  if (v_shape.y > 0.0) alpha *= clamp((across - v_shape.y + pixel.y * 0.5) / blur, 0.0, 1.0);
+  float period = v_more.x;
+  if (period > 0.0) {
+    float at = mod(v_at.x, period);
+    float second = v_dashes.x + v_dashes.y;
+    float d = min(toDash(0.0, v_dashes.x, at), toDash(period, v_dashes.x, at));
+    if (v_dashes.z > 0.0) d = min(d, toDash(second, v_dashes.z, at));
+    // The end of the last dash of the period before.
+    d = min(d, at + period - (v_dashes.z > 0.0 ? second + v_dashes.z : v_dashes.x));
+    float dash;
+    if (v_more.y > 0.5) dash = clamp((v_shape.x - length(vec2(max(d, 0.0), across))) / max(pixel.x, pixel.y) + 0.5, 0.0, 1.0);
+    else dash = clamp(0.5 - d / pixel.x, 0.0, 1.0);
+    // Dashes smaller than a pixel become an even tone.
+    alpha *= mix(dash, (v_dashes.x + v_dashes.z) / period, clamp(pixel.x * 2.0 / period - 0.5, 0.0, 1.0));
+  }
+  if (alpha <= 0.0) discard;
+  color = v_color * alpha * u_opacity;
+}`;
+
+/** How a layer wants its ribbons: under the ground they show only where something hides them. */
+export interface RibbonDraw {
+  matrix: Float32Array;
+  exaggeration: number;
+  zoom: number;
+  latitude: number;
+  globalState: Record<string, unknown>;
+  opacity: number;
+  buried: boolean;
+}
+
+/** Draws the ribbons of `buildRibbons` as the style draws its lines, with widths and colours of the map's zoom. */
+export class RibbonRenderer {
+  private readonly program: WebGLProgram;
+  private readonly vao: WebGLVertexArrayObject;
+  private readonly buffer: WebGLBuffer;
+  private readonly texture: WebGLTexture;
+  private lines?: StyleLines;
+  private count = 0;
+  /** For which zoom the table on the GPU is. */
+  private shown = "";
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    id: string,
+  ) {
+    const program = (this.program = gl.createProgram()!);
+    for (const [type, source] of [
+      [gl.VERTEX_SHADER, VERTEX],
+      [gl.FRAGMENT_SHADER, FRAGMENT],
+    ] as const) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader); // goes with the program
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) console.error(`Scene3dControl: ${id} line shader`, gl.getProgramInfoLog(program));
+    this.texture = gl.createTexture()!;
+    this.buffer = gl.createBuffer()!;
+    this.vao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    for (const [name, size, offset] of [
+      ["a_position", 4, 0],
+      ["a_line", 4, 4],
+      ["a_look", 2, 8],
+    ] as const) {
+      const location = gl.getAttribLocation(program, name);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, RIBBON_FLOATS * 4, offset * 4);
+    }
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  set(vertices: Float32Array, lines: StyleLines) {
+    const { gl } = this;
+    this.lines = lines;
+    this.count = vertices.length / RIBBON_FLOATS;
+    this.shown = "";
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  draw({ matrix, exaggeration, zoom, latitude, globalState, opacity, buried }: RibbonDraw) {
+    const { gl, program, lines } = this;
+    if (!lines || !this.count || !(opacity > 0)) return;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    const shown = `${zoom}|${lines.usesState ? JSON.stringify(globalState) : ""}`;
+    if (shown !== this.shown) {
+      this.shown = shown;
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXELS, lines.size, 0, gl.RGBA, gl.FLOAT, lines.table(zoom, latitude, globalState));
+      for (const [name, value] of [
+        [gl.TEXTURE_MIN_FILTER, gl.NEAREST],
+        [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+      ])
+        gl.texParameteri(gl.TEXTURE_2D, name, value);
+    }
+    gl.useProgram(program);
+    const uniform = (name: string) => gl.getUniformLocation(program, name);
+    gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
+    gl.uniform1f(uniform("u_exaggeration"), exaggeration);
+    gl.uniform1f(uniform("u_opacity"), opacity);
+    gl.uniform1i(uniform("u_table"), 0);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    if (buried) gl.depthFunc(gl.GREATER);
+    else {
+      // On top of the deck they lie on.
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(-2, -4);
+    }
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+    gl.bindVertexArray(null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+  }
+
+  remove() {
+    const { gl } = this;
+    gl.deleteProgram(this.program);
+    gl.deleteBuffer(this.buffer);
+    gl.deleteVertexArray(this.vao);
+    gl.deleteTexture(this.texture);
+    this.count = 0;
+  }
+}

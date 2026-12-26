@@ -739,6 +739,16 @@ describe("Scene3dControl", () => {
       expect(ids.indexOf("scene3d-bridges_3d")).toBe(ids.indexOf("road_label") - 1);
     });
 
+    it("loads neither the 3D library nor the buildings for bridges alone", async () => {
+      const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: SCENE_WITH_BRIDGES } });
+      const { load } = fakeLibrary();
+      new Scene3dControl({ library: load }).onAdd(map as unknown as MaplibreMap);
+      await flush();
+      expect(map.ids()).toContain("scene3d-bridges_3d");
+      expect(load).not.toHaveBeenCalled();
+      expect(map.getSource("scene3d-buildings")).toBeFalsy();
+    });
+
     it("takes the bridges out of the road lines only while the map has terrain", () => {
       const { map } = setup();
       expect(filterOf(map, "motorway")).toEqual(own);

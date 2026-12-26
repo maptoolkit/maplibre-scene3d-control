@@ -2,6 +2,8 @@ import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import type { Ground, Point } from "./bridges/types";
 import { VERTEX_FLOATS } from "./mesh";
+import { RibbonRenderer } from "./RibbonRenderer";
+import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -22,6 +24,8 @@ export interface TileOptions {
   sourceLayer: string;
   /** Zoom of the tiles from which on their features are built. */
   tileZoom: number;
+  /** The style's own lines of these tiles, for what is drawn as the style draws it. */
+  lines?: () => StyleLines;
 }
 
 /** A line as one tile holds it. */
@@ -72,9 +76,8 @@ void main() {
 const FRAGMENT = `#version 300 es
 precision mediump float;
 in vec3 v_color;
-uniform float u_opacity;
 out vec4 color;
-void main() { color = vec4(v_color, 1.0) * u_opacity; }`;
+void main() { color = vec4(v_color, 1.0); }`;
 
 /**
  * The terrain's height, exaggeration included, or undefined where its data has not loaded: queryTerrainElevation says 0
@@ -149,9 +152,13 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private buffer?: WebGLBuffer;
   private colors = new Float32Array(0);
   private count = 0;
-  /** The last vertices of the mesh, drawn only where something hides them: what runs under the ground shines through. */
-  protected buried = 0;
-  protected buriedOpacity = 1;
+  /** Lines as the style draws them, set by the build. */
+  protected ribbons: Ribbon[] = [];
+  /** Whether they run under the ground: then they show only where something hides them, and shine through it. */
+  protected readonly buried: boolean = false;
+  protected readonly ribbonOpacity: number = 1;
+  private ribbonRenderer?: RibbonRenderer;
+  private lines?: StyleLines;
   private key = "";
   /** The vertices are metres around this point. */
   private origin = new MercatorCoordinate(0, 0);
@@ -191,6 +198,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) console.error(`Scene3dControl: ${this.id} shader`, gl.getProgramInfoLog(program));
     this.program = program;
+    this.ribbonRenderer = new RibbonRenderer(gl, this.id);
     this.buffer = gl.createBuffer()!;
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
@@ -227,7 +235,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       gl.deleteProgram(this.program!);
       gl.deleteBuffer(this.buffer!);
       gl.deleteVertexArray(this.vao!);
+      this.ribbonRenderer?.remove();
     }
+    this.ribbonRenderer = this.lines = undefined;
     this.map = this.gl = undefined;
     this.count = 0;
     this.key = "";
@@ -236,11 +246,30 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
     const { map, gl, program } = this;
     const terrain = map?.getTerrain();
-    if (!map || !gl || !program || !terrain || !this.count) return;
+    if (!map || !gl || !program || !terrain) return;
+    const matrix = this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
+    const exaggeration = terrain.exaggeration ?? 1;
+    const ribbons = () =>
+      this.ribbonRenderer?.draw({
+        matrix,
+        exaggeration,
+        zoom: map.getZoom(),
+        latitude: this.origin.toLngLat().lat,
+        globalState: map.getGlobalState?.() ?? {},
+        opacity: this.ribbonOpacity,
+        buried: this.buried,
+      });
+    // Under the ground before the rest, so that they do not shine through what stands in the open.
+    if (this.buried) ribbons();
+    if (this.count) this.drawMesh(map, gl, program, matrix, exaggeration);
+    if (!this.buried) ribbons();
+  }
+
+  private drawMesh(map: MaplibreMap, gl: WebGL2RenderingContext, program: WebGLProgram, matrix: Float32Array, exaggeration: number) {
     const uniform = (name: string) => gl.getUniformLocation(program, name);
     gl.useProgram(program);
-    gl.uniformMatrix4fv(uniform("u_matrix"), false, this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>));
-    gl.uniform1f(uniform("u_exaggeration"), terrain.exaggeration ?? 1);
+    gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
+    gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform3fv(uniform("u_colors"), this.colors);
     const light = map.getLight() as { anchor?: string; position?: [number, number, number]; color?: string; intensity?: number };
     const [r, azimuth, polar] = light.position ?? [1.15, 210, 30];
@@ -252,20 +281,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniform1f(uniform("u_lightintensity"), light.intensity ?? 0.5);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.vao!);
-    const solid = this.count - this.buried;
-    if (this.buried) {
-      gl.uniform1f(uniform("u_opacity"), this.buriedOpacity);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthFunc(gl.GREATER);
-      gl.depthMask(false);
-      gl.drawArrays(gl.TRIANGLES, solid, this.buried);
-      gl.depthMask(true);
-      gl.depthFunc(gl.LEQUAL);
-    }
-    // After them, so that they do not shine through what stands in the open.
-    gl.uniform1f(uniform("u_opacity"), 1);
-    gl.drawArrays(gl.TRIANGLES, 0, solid);
+    gl.drawArrays(gl.TRIANGLES, 0, this.count);
     gl.bindVertexArray(null);
   }
 
@@ -337,7 +353,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const at = (p: Point) => toMercator(p).map((v) => Math.round(v * 1e8));
     const key = pieces.map((p) => `${this.keyOf(p)}${p.open}${p.missing}${at(p.points[0])},${at(p.points[p.points.length - 1])}`).join(";");
     const rounded = (h: number | undefined) => (h === undefined ? NaN : Math.round(h * 10));
-    if (key === this.key && (this.remembered || !loaded) && this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))) return;
+    const lines = this.tiles.lines?.();
+    if (
+      key === this.key &&
+      lines === this.lines &&
+      (this.remembered || !loaded) &&
+      this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))
+    )
+      return;
     this.key = key;
     this.remembered = loaded;
     this.asked = [];
@@ -350,7 +373,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const terrain = map.getTerrain()!.source;
     if (terrain !== this.terrain) this.forget();
     this.terrain = terrain;
+    this.lines = lines;
     const mesh = this.build(pieces, ground, scope);
+    if (lines) this.ribbonRenderer!.set(buildRibbons(this.ribbons, lines), lines);
     this.origin = origin;
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
@@ -364,6 +389,11 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       sourceLayer,
       filter: ["all", [">=", ["zoom"], this.tiles.tileZoom], filter] as unknown as FilterSpecification,
     });
+  }
+
+  /** What the style's layers may ask of a feature. */
+  protected lookOf({ properties, tile }: TileFeature): Look {
+    return { properties: properties ?? {}, tileZoom: tile?.z ?? this.tiles.tileZoom };
   }
 
   /** Whether a point lies in a lake, a river's bed or the sea, in the tiles loaded now. */

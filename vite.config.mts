@@ -14,7 +14,7 @@ export default defineConfig({
     rollupOptions: {
       // maplibre-3d-layers (and three.js behind it) is a dependency the control loads on demand, see
       // Scene3dControlOptions.library; the standalone build (vite.standalone.config.mts) ships its own copy
-      external: ["maplibre-gl", "@maptoolkit/maplibre-3d-layers", "three"],
+      external: ["maplibre-gl", "@maplibre/maplibre-gl-style-spec", "@maptoolkit/maplibre-3d-layers", "three"],
     },
   },
 });

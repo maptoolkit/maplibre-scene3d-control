@@ -380,7 +380,8 @@ describe("buildMesh", () => {
     const [shared, alone] = [build(0), build(30)];
     const tram = shared.find((b) => b.kind === "tram")!;
     expect(tram.carried).toBe(true);
-    expect(new Set(vertices(buildMesh([tram])).map((v) => v.part))).toEqual(new Set(["rail"]));
+    // No deck of its own: only the style's line on that of the road.
+    expect(vertices(buildMesh([tram]))).toHaveLength(0);
     expect(alone.find((b) => b.kind === "tram")!.carried).toBe(false);
   });
 

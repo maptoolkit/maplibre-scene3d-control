@@ -13,7 +13,7 @@ Maptoolkit styles name their scene in `metadata["maptoolkit:scene3d"]`. The cont
 - adjusts the style layers the scene names in `style_layers` (e.g. hides the style's own 3D buildings, moves the labels inside a landmark into copies that fade) once the buildings source has loaded, and puts the style's own values back when the scene goes,
 - rebuilds the layers after a style change; a diffed `setStyle` that keeps the scene only puts back what the diff dropped and keeps the 3D layers,
 - leaves the 3D layers in place when the terrain is switched on, off or changed: they move onto the new heights themselves, without loading again,
-- loads the 3D library (with three.js) only once the map reaches zoom 12.
+- loads the 3D library (with three.js) only once the map reaches zoom 12, and only for a scene with buildings, landmarks or vegetation. Bridges, tunnels and lifts need neither it nor the buildings tiles.
 
 The 3D library comes with the control: you install and import only the control.
 
@@ -176,11 +176,12 @@ bridges_3d: {
   "source-layer": "road",        // the default
   types: ["motorway", "railway", "path"], // the kinds to build; all when missing
   tile_zoom: 14,                 // the default: bridges in coarser tiles (the distance) stay lines
-  colors: { structure: "#f0efeb", motorway: "hsl(225, 35%, 65%)", ramp: "#ffffff", ballast: "#d1ccc2", rail: "hsl(45, 35%, 50%)", path: "hsl(225, 15%, 85%)" },
+  colors: { structure: "#f0efeb", motorway: "hsl(225, 35%, 65%)", ramp: "#ffffff", ballast: "#d1ccc2", path: "hsl(225, 15%, 85%)" },
 }
 ```
 
-- **Kinds**, by `type` / `subtype` of the features with `crossing: "bridge"`: `motorway` (box girder on piers, ramps narrower), `railway` (ballast trough with rails; a round-arched viaduct from 10 m above the ground on), `light_rail` (light rail and subway, always on girders). `trunk`, `primary`, `secondary`, `tertiary`, `minor`, `service` and `track` are girders too, narrower by class. The colour `motorway` also covers trunk and primary roads, `ramp` also the smaller ones, as the Summer style draws them. `tram` tracks lie on the deck of the road they run in, `path` (foot, cycle and bridle paths) goes along at the height of a road bridge beside it; both get a bridge of their own elsewhere, a path without piers from 30 m above the ground on. `steps` lead up to a bridge of a path, also those the tiles do not mark as a bridge; over flat ground they tell how high it is. Platforms, raceways and via ferratas stay lines on the ground; a new kind is a profile in `src/bridges/types.ts`.
+- **Kinds**, by `type` / `subtype` of the features with `crossing: "bridge"`: `motorway` (box girder on piers, ramps narrower), `railway` (ballast trough; a round-arched viaduct from 10 m above the ground on), `light_rail` (light rail and subway, always on girders). `trunk`, `primary`, `secondary`, `tertiary`, `minor`, `service` and `track` are girders too, narrower by class. The colour `motorway` also covers trunk and primary roads, `ramp` also the smaller ones, as the Summer style draws them. `tram` tracks lie on the deck of the road they run in, `path` (foot, cycle and bridle paths) goes along at the height of a road bridge beside it; both get a bridge of their own elsewhere, a path without piers from 30 m above the ground on. `steps` lead up to a bridge of a path, also those the tiles do not mark as a bridge; over flat ground they tell how high it is. Platforms, raceways and via ferratas stay lines on the ground; a new kind is a profile in `src/bridges/types.ts`.
+- **Tracks and paths** are the style's own lines, moved onto the deck: with its colours, widths and dashes at every zoom, so a railway is one line as on the ground. Shadows and glows (a `line-blur` of more than half the width) are left out there. A road is the surface of its deck.
 - **Heights** come from the terrain at the abutments, never from under the bridge. Pieces cut by tiles or tags are joined first, a ramp follows the deck it leaves until the two part, and a bridge of a higher `layer` passes over the ones it crosses. A bridge that runs along under one of a higher `layer`, such as a metro under a road, is its lower deck. At an end on the ground the deck goes on along the road, track or path that continues there, by 8 % of the bridge's length (8 to 40 m, no further than the next junction), and meets the terrain there without a step; where the tiles have nothing that continues, it ends with the bridge. Terrain models round off the edges of cuttings, quays and valleys, so where the ground has fallen already at the end, the deck goes on to the top of that bank, up to about 50 m and past junctions; a road that really slopes down to its bridge keeps its slope. Over a road or track on flat ground a bridge rises gently towards its clearance, over water it stays all but level.
 - **Arrows, names and shields** along these roads move onto the decks, with MapLibre GL JS ≥ 6.6 (`symbol-height-offset`); with an older version they stay on the ground. The control copies the style's symbol layers with a `symbol-placement` along lines (source layers `source-layer` and `label-layer`, default `"road_label"`) into `scene3d-bridges_3d:<layer id>`, on a GeoJSON source of its own. Names lie flat on the deck. The names in the tiles do not end at a bridge, so invisible symbols (`scene3d-bridges_3d:blocker`) take up the room on the deck and on the ground below; what the style places there, and is less important than the roads' labels, gives way too.
 - **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only).
@@ -189,7 +190,7 @@ bridges_3d: {
 
 ### Tunnels (`tunnels_3d`)
 
-With terrain on, the map drapes a tunnel over the mountain it runs through. `tunnels_3d` takes it from there: a portal where the road runs into a slope, and between the portals a faint line at the height of the road that shines through the ground.
+With terrain on, the map drapes a tunnel over the mountain it runs through. `tunnels_3d` takes it from there: a portal where the road runs into a slope, and between the portals the style's own lines at the height of the road, which shine through the ground. In the Summer style a railway tunnel is dashed and a road tunnel a white shimmer, as on the flat map.
 
 ```js
 tunnels_3d: {
@@ -198,16 +199,16 @@ tunnels_3d: {
   "source-layer": "road",        // the default
   types: ["motorway", "railway"], // the kinds to build; all but "path" when missing
   tile_zoom: 14,                 // the default: tunnels in coarser tiles stay lines on the ground
-  line: "solid",                 // the default; "dashed", or "none" for the portals alone
-  opacity: 0.35,                 // of the line, the default
-  colors: { portal: "#e4e2dc", mouth: "#5d6170", motorway: "hsl(225, 40%, 55%)", road: "hsl(225, 18%, 55%)", rail: "hsl(45, 45%, 40%)", path: "hsl(225, 12%, 55%)" },
+  opacity: 1,                    // of the lines, on top of the style's own; 0 leaves the portals alone
+  colors: { portal: "#e4e2dc", mouth: "#5d6170" },
 }
 ```
 
 - **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`. Pedestrian subways (`path`) are only built when `types` names them. Service roads never are, most of their tunnels being the lanes of a car park; both keep the style's lines.
 - **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A tunnel whose other end has not been in view goes on level.
 - **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none.
-- The style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
+- **Lines**: every `line` layer of the style on the same source layer that draws the tunnel, with its colour, width, gap, blur, offset and dashes at every zoom. `line-pattern` and `line-gradient` are not drawn.
+- On the ground, the style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
 
 ### Aerial lifts (`lifts_3d`)
 

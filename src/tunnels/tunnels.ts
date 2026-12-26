@@ -1,6 +1,6 @@
 import { familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
 import type { Ground, Point, Road } from "../bridges/types";
-import { TUNNEL_PROFILES, widthOf, type TunnelKind, type TunnelPiece } from "./types";
+import { PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelPiece } from "./types";
 
 /** Distance (m) between two stations along a tunnel. */
 const STATION_M = 10;
@@ -188,7 +188,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       if (!isPortal[line.nodes[k]]) return [];
       const portal = portalOf(
         k ? [...along].reverse().map((s) => ({ ...s, at: along[last].at - s.at })) : along,
-        TUNNEL_PROFILES[line.kind].height + 1,
+        PORTAL_HEIGHTS[line.kind] + 1,
         (moved.get(line.nodes[k]) ?? 0) + widthOf(line) / 2,
         ground,
       );

@@ -6,6 +6,7 @@ import type {
   GeoJSONSource,
   IControl,
   LayerSpecification,
+  LineLayerSpecification,
   Map as MaplibreMap,
   MapLibreEvent,
   MapSourceDataEvent,
@@ -17,6 +18,7 @@ import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type Tunn
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
+import { StyleLines } from "./styleLines";
 import { BRIDGE_PROFILES, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
@@ -130,8 +132,11 @@ export interface Scene3dManifest {
     types?: BridgeKind[];
     /** Zoom of the tiles (not of the map) from which on their bridges are built (default 14). */
     tile_zoom?: number;
-    /** CSS colours that replace the defaults, which match the Summer style. */
-    colors?: Partial<Record<BridgePart, string>>;
+    /**
+     * CSS colours that replace the defaults, which match the Summer style. Tracks and paths are the style's own lines on
+     * the deck; `rail`, the colour of the rails until 0.11, is no longer read.
+     */
+    colors?: Partial<Record<BridgePart | "rail", string>>;
   };
   /**
    * The style's aerial lifts in 3D while the map has terrain, instead of their lines on the ground: ropes on pylons with
@@ -149,8 +154,8 @@ export interface Scene3dManifest {
     colors?: Partial<Record<LiftPart, string>>;
   };
   /**
-   * The style's tunnels under the ground while the map has terrain, instead of their lines on top of it: a portal where
-   * the road runs into a slope, and between the portals a faint line that shines through the ground.
+   * The style's tunnels under the ground while the map has terrain, instead of on top of it: a portal where the road runs
+   * into a slope, and between the portals the style's own lines, which shine through the ground.
    */
   tunnels_3d?: {
     position?: Scene3dPosition;
@@ -160,9 +165,7 @@ export interface Scene3dManifest {
     types?: TunnelKind[];
     /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14). */
     tile_zoom?: number;
-    /** The line under the ground (default `"solid"`); `"none"` leaves only the portals. */
-    line?: "dashed" | "solid" | "none";
-    /** Opacity of that line (default 0.35). */
+    /** Opacity of the lines on top of the style's own (default 1); `0` leaves only the portals. */
     opacity?: number;
     /** CSS colours that replace the defaults. */
     colors?: Partial<Record<TunnelPart, string>>;
@@ -244,6 +247,8 @@ function withCurrentNames(scene: Scene3dManifest): Scene3dManifest {
 }
 /** Whether a scene draws buildings. */
 const hasBuildings = (scene: Scene3dManifest) => !!(scene.building_extruded || scene.building_3d);
+/** Whether a scene needs the 3D library. Bridges, tunnels and lifts are drawn without it. */
+const usesLibrary = (scene: Scene3dManifest) => !!(scene.building_3d || scene.landmarks_3d || scene.gltf?.length);
 /** Whether a scene reads the buildings source: for its buildings or its landmarks. */
 const usesBuildingsSource = (scene: Scene3dManifest) => hasBuildings(scene) || !!scene.landmarks_3d;
 /** The style layer groups the scene's parts adjust while they show (`style_layers` of every entry), with the part's name. */
@@ -346,6 +351,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private labelLayers: string[] = [];
   /** The style's line layers (and those with arrows) that leave out what is drawn in 3D. */
   private replacedLines: { id: string; without: unknown[] }[] = [];
+  /** The style's own lines per source layer, for what is drawn in 3D as the style draws it. */
+  private styleLines = new Map<string, { key: string; lines: StyleLines }>();
+  /** Whether the style may have changed since they were read. */
+  private staleLines = new Set<string>();
   /** Stops waiting for the buildings source (see adjustOnceBuildingsLoad). */
   private stopWaiting?: () => void;
   /** The scene last read from the style or override (also an unsupported one), and as JSON; null for none. */
@@ -500,7 +509,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.refresh();
   };
 
-  private onStyleData = () => this.syncWithStyle();
+  private onStyleData = () => {
+    for (const name of this.styleLines.keys()) this.staleLines.add(name);
+    this.syncWithStyle();
+  };
 
   // A diffed setStyle (setStyle without { diff: false }) keeps the Style object. It drops our source
   // and native layers as "not in the new style" but keeps the custom layers (MapLibre never serializes
@@ -537,7 +549,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   private onZoom = () => {
-    if (!this.map || this.lib || !this.scene || this.map.getZoom() < this.options.minzoom) return;
+    if (!this.map || this.lib || !this.scene || !usesLibrary(this.scene) || this.map.getZoom() < this.options.minzoom) return;
     this.loadCustom(this.scene, this.generation);
   };
 
@@ -588,7 +600,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         this.addNative(scene);
         this.addTerrainLayers(scene);
         if (this.lib) this.addCustom(scene, generation);
-        else if (map.getZoom() >= this.options.minzoom) this.loadCustom(scene, generation);
+        else if (usesLibrary(scene) && map.getZoom() >= this.options.minzoom) this.loadCustom(scene, generation);
       }
     } finally {
       this.building = false;
@@ -750,18 +762,18 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const prefix = this.options.idPrefix;
     if (tunnels_3d) {
       const options = tunnelsOf(scene);
-      const { line, opacity, colors } = tunnels_3d;
+      const { opacity, colors } = tunnels_3d;
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
       this.addTerrainLayer(position, options, "tunnels", tunnelFilter(options.kinds, options.tileZoom), () => {
-        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, line, opacity, colors });
+        return new TunnelLayer({ id: `${prefix}tunnels_3d`, ...options, lines: this.linesOf(options), opacity, colors });
       });
     }
     if (bridges_3d) {
       const options = bridgesOf(scene);
       this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
         const labels = hasSymbolHeight() ? { labelLayer: bridges_3d["label-layer"] ?? "road_label", onLabels: this.onDeckLabels } : {};
-        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, ...labels, colors: bridges_3d.colors });
+        return new BridgeLayer({ id: `${prefix}bridges_3d`, ...options, ...labels, lines: this.linesOf(options), colors: bridges_3d.colors });
       });
     }
     if (lifts_3d) {
@@ -797,6 +809,27 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (this.map.getTerrain()) this.leaveOutLines();
     else this.showLines();
   };
+
+  /** The style's line layers of a source layer, with the filters they have without us. */
+  private linesOf({ source, sourceLayer }: { source: string; sourceLayer: string }): () => StyleLines {
+    const name = `${source}|${sourceLayer}`;
+    return () => {
+      const known = this.styleLines.get(name);
+      if (known && !this.staleLines.has(name)) return known.lines;
+      const map = this.map!;
+      const layers = map.getStyle().layers.flatMap((layer) => {
+        if (layer.type !== "line" || layer.source !== source || layer["source-layer"] !== sourceLayer || layer.id.startsWith(this.options.idPrefix)) return [];
+        const adjusted = this.adjusted.get(`filter|${layer.id}|`);
+        const filter = (adjusted ? adjusted.value : layer.filter) as FilterSpecification | undefined;
+        return isLegacyFilter(filter) ? [] : [{ ...layer, filter }];
+      });
+      const key = JSON.stringify(layers);
+      const lines = known?.key === key ? known.lines : new StyleLines(layers as LineLayerSpecification[], map.getGlobalState?.() ?? {});
+      this.styleLines.set(name, { key, lines });
+      this.staleLines.delete(name);
+      return lines;
+    };
+  }
 
   /** What the filter of a line layer gets on top while bridges and lifts are 3D; undefined for one that has none of them. */
   private notIn3D({ type, source, "source-layer": sourceLayer }: SourceLayerSpecification): unknown[] | undefined {
@@ -968,6 +1001,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.adjusted.clear();
       this.terrainLayers = [];
       this.replacedLines = [];
+      this.styleLines.clear();
       this.deckLabels = NO_LABELS;
       this.scene = null;
       this.sourceOk = false;

@@ -1,29 +1,28 @@
 import type { FilterSpecification } from "maplibre-gl";
+import type { Look } from "../styleLines";
 import { BRIDGE_PROFILES, ofKinds, type BridgeKind, type Point } from "../bridges/types";
 
-/** The parts of a tunnel that carry a colour of their own: the portal, its dark mouth, and the line under the ground by what runs in it. */
-export type TunnelPart = "portal" | "mouth" | "motorway" | "road" | "rail" | "path";
+/** The parts of a tunnel that carry a colour of their own: the portal and its dark mouth. */
+export type TunnelPart = "portal" | "mouth";
 
-/** What a kind of tunnel looks like: the clear height (m) of its portal and the colour of its line. */
-const RAIL = { height: 6.5, part: "rail" } as const;
-const ROAD = { height: 5.5, part: "road" } as const;
-export const TUNNEL_PROFILES = {
-  motorway: { height: 6, part: "motorway" },
-  trunk: { height: 6, part: "motorway" },
-  primary: { height: 5.5, part: "motorway" },
-  secondary: ROAD,
-  tertiary: ROAD,
-  minor: ROAD,
-  track: { ...ROAD, height: 4.5 },
-  railway: RAIL,
-  light_rail: { ...RAIL, height: 5.5 },
-  tram: { ...RAIL, height: 5 },
-  path: { height: 3.2, part: "path" },
-} as const satisfies Partial<Record<BridgeKind, { height: number; part: TunnelPart }>>;
+/** The clear height (m) of a kind's portal. */
+export const PORTAL_HEIGHTS = {
+  motorway: 6,
+  trunk: 6,
+  primary: 5.5,
+  secondary: 5.5,
+  tertiary: 5.5,
+  minor: 5.5,
+  track: 4.5,
+  railway: 6.5,
+  light_rail: 5.5,
+  tram: 5,
+  path: 3.2,
+} as const satisfies Partial<Record<BridgeKind, number>>;
 
 /** The kinds of bridge that can be a tunnel. Service roads are not among them: most of theirs are the lanes of a car park. */
-export type TunnelKind = keyof typeof TUNNEL_PROFILES;
-export const TUNNEL_KINDS = Object.keys(TUNNEL_PROFILES) as TunnelKind[];
+export type TunnelKind = keyof typeof PORTAL_HEIGHTS;
+export const TUNNEL_KINDS = Object.keys(PORTAL_HEIGHTS) as TunnelKind[];
 /** Without the subways for pedestrians: in a city they are many and short. */
 export const DEFAULT_TUNNELS = TUNNEL_KINDS.filter((kind) => kind !== "path");
 export const widthOf = ({ kind, ramp }: { kind: TunnelKind; ramp: boolean }): number => {
@@ -35,18 +34,14 @@ export const widthOf = ({ kind, ramp }: { kind: TunnelKind; ramp: boolean }): nu
 export const tunnelFilter = (kinds: readonly TunnelKind[], tileZoom: number) =>
   ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "crossing"], "tunnel"], ofKinds(kinds)] as unknown as FilterSpecification;
 
-/** `tunnels_3d.colors`: CSS colours; the lines are darker than the roads on the ground, they shine through it. */
+/** `tunnels_3d.colors`: CSS colours. */
 export const TUNNEL_COLORS: Record<TunnelPart, string> = {
   portal: "#e4e2dc",
   mouth: "#5d6170",
-  motorway: "hsl(225, 40%, 55%)",
-  road: "hsl(225, 18%, 55%)",
-  rail: "hsl(45, 45%, 40%)",
-  path: "hsl(225, 12%, 55%)",
 };
 
 /** A tunnel line as one tile holds it. */
-export interface TunnelPiece {
+export interface TunnelPiece extends Look {
   points: Point[];
   kind: TunnelKind;
   ramp: boolean;

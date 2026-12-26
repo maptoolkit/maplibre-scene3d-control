@@ -1,15 +1,20 @@
 import { MeshBuilder as Builder, type Vec, type Vertex } from "../mesh";
-import { closest, Grid, rising, type Bridge } from "./network";
+import { closest, familyOf, Grid, rising, type Bridge } from "./network";
+import { sidesOf, type Ribbon } from "../styleLines";
 import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type Point, type Road } from "./types";
 
 /** The parts in the order of their index in the vertices. */
-export const BRIDGE_PARTS: readonly BridgePart[] = ["structure", "motorway", "ramp", "ballast", "rail", "path"];
+export const BRIDGE_PARTS: readonly BridgePart[] = ["structure", "motorway", "ramp", "ballast", "path"];
 type MeshBuilder = Builder<BridgePart>;
 
 /** The deck lies this far above its ends' ground, so that it does not flicker with the terrain. */
 const LIFT = 0.15;
 /** A major road lies this much above the ramps and half as much above the minor roads that join it, so that its surface wins where they overlap. */
 const LIFT_OVER_RAMP = 0.15;
+/** The style's lines lie this far above the deck. */
+const ABOVE_DECK = 0.03;
+/** ... of another bridge, whose heights are its own. */
+const ABOVE_OTHER_DECK = 0.25;
 /** Thickness of the deck slab at its edge. */
 const SLAB = 0.5;
 /** Piers and abutments reach this far into the ground, for slopes and for coarser terrain farther away. */
@@ -134,20 +139,12 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
     [[-half + width, 0], [half - width, 0], [0, 1], surface],
     [[-web, -depth], [web, -depth], [0, -1], "structure"],
   ];
-  // Tracks in a road are only rails.
-  const railsOnly = bridge.carried && !!profile.gauge;
-  if (railsOnly) common.length = 0;
-  if (profile.gauge) {
-    for (const x of [-profile.gauge / 2, profile.gauge / 2]) {
-      common.push([[x - 0.15, 0.2], [x + 0.15, 0.2], [0, 1], "rail"]);
-      common.push([[x - 0.15, 0], [x - 0.15, 0.2], [-1, 0], "rail"], [[x + 0.15, 0], [x + 0.15, 0.2], [1, 0], "rail"]);
-    }
-  }
+  // Tracks in a road are only the style's line on its deck.
+  if (isInRoad(bridge)) return;
   for (let i = 1; i < frames.length; i++) {
     const [a, b] = [frames[i - 1], frames[i]];
     const strips = [...common];
     ([1, -1] as const).forEach((s, k) => {
-      if (railsOnly) return;
       const parapet = parapets[i - 1][k] && parapets[i][k];
       const top = parapet ? height : 0;
       if (parapet) strips.push([[s * (half - width), 0], [s * (half - width), height], [-s, 0], "structure"]);
@@ -161,6 +158,18 @@ function addDeck(mesh: MeshBuilder, bridge: Bridge, frames: Frame[], depth: numb
       mesh.quad(beside(a, ...p), beside(a, ...q), beside(b, ...q), beside(b, ...p), out, part);
     }
   }
+}
+
+/** Whether it is a track in a road: that has no deck of its own. */
+const isInRoad = ({ carried, kind }: Bridge) => carried && familyOf(kind) === "track";
+
+/** The course of the style's lines on a deck. */
+export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"]): Ribbon {
+  const { frames } = framesOf(bridge);
+  const sides = sidesOf(bridge.stations);
+  const above = isInRoad(bridge) ? ABOVE_OTHER_DECK : ABOVE_DECK;
+  const points = frames.map(({ x, y, base, deck }, i) => ({ x, y, base, offset: deck + above, side: sides[i], at: bridge.stations[i].at }));
+  return { points, looks, reach: bridge.width / 2 - BRIDGE_PROFILES[bridge.kind].parapet.width };
 }
 
 /** The solid stretch at an end of the bridge, walls down into the ground on both sides. */

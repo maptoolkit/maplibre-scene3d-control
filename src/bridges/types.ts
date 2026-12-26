@@ -1,7 +1,7 @@
 import type { FilterSpecification } from "maplibre-gl";
 
 /** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
-export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "rail" | "path";
+export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path";
 
 /** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
@@ -16,8 +16,6 @@ export interface BridgeProfile {
   surface: BridgePart;
   /** Parapet along both edges: height above the deck and thickness. */
   parapet: { height: number; width: number };
-  /** Two rails on the deck, this far apart. */
-  gauge?: number;
   /** Whether it goes along with a road bridge where it runs on or right beside one, instead of standing on its own. */
   shares?: boolean;
   /** The span between two piers grows with the height above the ground, within these limits. */
@@ -38,7 +36,6 @@ const RAIL = {
   width: 6,
   surface: "ballast",
   parapet: { height: 0.6, width: 0.4 },
-  gauge: 1.5,
   span: { min: 20, max: 45, perHeight: 1.2 },
   freeSpan: 25,
   grade: 0.015,
@@ -167,7 +164,6 @@ export const BRIDGE_COLORS: Record<BridgePart, string> = {
   motorway: "hsl(225, 35%, 65%)",
   ramp: "hsl(225, 30%, 100%)",
   ballast: "#d1ccc2",
-  rail: "hsl(45, 35%, 50%)",
   path: "hsl(225, 15%, 85%)",
 };
 
@@ -181,8 +177,9 @@ export interface BridgePiece {
   ramp?: boolean;
   /** The OSM `layer`: which of two crossing bridges is on top. */
   layer?: number;
-  /** What the tiles say of the road. */
+  /** What the tiles say of the road, and the zoom of the tile. */
   properties?: Record<string, unknown>;
+  tileZoom?: number;
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
