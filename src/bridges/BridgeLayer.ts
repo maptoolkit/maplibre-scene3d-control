@@ -5,9 +5,10 @@ import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { looksAlong, type Look } from "../styleLines";
 import { BRIDGE_PARTS, type Spread } from "./frames";
-import { buildMesh, deckRibbon } from "./mesh";
+import type { Steps } from "../mesh";
+import { deckRibbon, meshSteps } from "./mesh";
 import { placeTowers, type KnownRun } from "./structures";
-import { buildBridges, familyOf, Grid, SNAP_M, type Bridge } from "./network";
+import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import {
   BRIDGE_COLORS,
   bridgeFilter,
@@ -52,6 +53,13 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   /** The widths of the roads on the decks: what the style draws, and how far (m) it reached to each side in the build. */
   private widths: { look: Look; half: number }[] = [];
   private widened = { key: "", by: new Float32Array(WIDTHS_MAX) };
+  /** ... of the mesh that is being built. */
+  private built: typeof this.widths = [];
+
+  protected drawn() {
+    this.widths = this.built;
+    this.widened.key = "";
+  }
 
   protected keyOf({ kind, structure, properties }: BridgePiece) {
     return `${kind}${structure ?? ""}${this.step}${properties?.landmark === 1 ? this.shownKey : ""}`;
@@ -74,8 +82,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const lines = this.options.lines?.();
     const [zoom, latitude, globalState] = [map.getZoom(), map.getCenter().lat, map.getGlobalState?.() ?? {}];
     const known = new Map<number[], Spread>();
-    this.widths = [];
-    this.widened.key = "";
+    // Those of the mesh on the map stay until this one is: a build takes its time.
+    const widths: typeof this.widths = (this.built = []);
     return (looks: (Look | undefined)[]): Spread | undefined => {
       let widest: Spread | undefined;
       for (const look of new Set(looks)) {
@@ -86,10 +94,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
           const half = lines.reachOf(look, zoom, latitude, globalState);
           // Looks as wide as each other at two zooms are so at all.
           const far = lines.reachOf(look, zoom - 2, latitude, globalState);
-          let index = this.widths.findIndex(
-            (w) => Math.abs(w.half - half) < 0.01 && Math.abs(lines.reachOf(w.look, zoom - 2, latitude, globalState) - far) < 0.01,
-          );
-          if (index < 0) index = Math.min(WIDTHS_MAX, this.widths.push({ look, half })) - 1;
+          let index = widths.findIndex((w) => Math.abs(w.half - half) < 0.01 && Math.abs(lines.reachOf(w.look, zoom - 2, latitude, globalState) - far) < 0.01);
+          if (index < 0) index = Math.min(WIDTHS_MAX, widths.push({ look, half })) - 1;
           known.set(rows, (spread = { half, index }));
         }
         if (spread.half > (widest?.half ?? 0)) widest = spread;
@@ -101,13 +107,17 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   /** The ways on landmarks, also those that are no bridges in the tiles. */
   private flagged: BridgePiece[] = [];
 
-  protected build(all: BridgePiece[], ground: Ground, scope: Scope): Float32Array {
+  /** In steps: a city's bridges take long enough for the map to stutter. */
+  protected *build(all: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const { ways: lifted, rest } = this.lift(this.flagged, ground, scope);
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
-    const bridges = buildBridges(pieces, ground, this.recall(scope), ways);
+    yield;
+    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways);
     this.remember(scope, bridges);
+    yield;
     this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
+    yield;
     this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
     // The style's own lines are on all decks, and that of a road is as wide as they are.
     const bare = this.options.models === false;
@@ -125,7 +135,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       spreads.set(bridge, spread);
       return deckRibbon(bridge, along, bare, spread);
     });
-    return buildMesh(
+    yield;
+    return yield* meshSteps(
       bare ? [] : bridges,
       ways.filter((way) => way.width > 0),
       (bridge) => spreads.get(bridge),

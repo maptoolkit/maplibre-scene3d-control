@@ -1,7 +1,7 @@
 import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import type { Ground, Point } from "./bridges/types";
-import { VERTEX_FLOATS } from "./mesh";
+import { VERTEX_FLOATS, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
 import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
 
@@ -9,6 +9,8 @@ import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLi
 const REBUILD_MS = 250;
 /** A slow device waits this many times as long as the last rebuild took, so that the map stays usable while tiles load. */
 const REBUILD_PAUSE = 4;
+/** A rebuild in steps goes on for this long (ms) at a time, then the map gets its turn: less while it moves, for the frames in between. */
+const SLICE_MS = { moving: 12, still: 32 };
 
 /** The parts of a mesh in the order of their index in the vertices, with their colours. */
 export interface MeshStyle<Part extends string> {
@@ -52,6 +54,8 @@ export interface Scope {
   fromMercator: (p: Point) => Point;
   /** See `cutter`. */
   cut?: Cutter;
+  /** What this build has read from the tiles: the same all along, also when it takes its time. */
+  read?: Reads;
 }
 
 /** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
@@ -202,19 +206,22 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   protected otherSources(): string[] {
     return [];
   }
-  /** Whether the last build was for a map without terrain. */
+  /** Whether the last build was for a map without terrain, and the one that is drawn. */
   private flat = false;
+  private drawnFlat = false;
   /** How far (m) from the ends of a line the build looks for others. */
   protected readonly reach: number = 0;
   /** The lines to build from. */
   protected abstract pieces(scope: Scope): P[];
   /** What tells a piece from another one in the same place. */
   protected abstract keyOf(piece: P): string;
-  protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array;
+  protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array | Steps<Float32Array>;
   /** After a build, and also when there was nothing to build: other tiles may have loaded. */
   protected settle?(scope: Scope, built: boolean): void;
   /** By how much (m) each of the mesh's widths is larger at a zoom than it was built. */
   protected wider?(zoom: number, latitude: number, globalState: Record<string, unknown>): Float32Array;
+  /** The mesh of the last build is on the map now. */
+  protected drawn?(): void;
   /** Another terrain: what was remembered of the old one no longer holds. */
   protected abstract forget(): void;
 
@@ -266,7 +273,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
 
   onRemove(map: MaplibreMap) {
     clearTimeout(this.timer);
-    this.timer = undefined;
+    clearTimeout(this.next);
+    this.timer = this.work = undefined;
+    this.stale = false;
     map.off("sourcedata", this.onSourceData);
     map.off("data", this.onChange);
     map.off("render", this.onChange);
@@ -290,7 +299,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
     const { map, gl, program } = this;
     const terrain = map?.getTerrain();
-    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.flat) return;
+    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.drawnFlat) return;
     const matrix = this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
     const exaggeration = terrain?.exaggeration ?? 1;
     const ribbons = () =>
@@ -370,20 +379,51 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private asked: { at: LngLat; height: number }[] = [];
   private remembered = false;
 
+  /** The rebuild under way, when it goes on, and whether something has changed since it began. */
+  private work?: Steps<void>;
+  private next?: ReturnType<typeof setTimeout>;
+  private stale = false;
+
   private schedule = () => {
     this.timer ??= setTimeout(
       () => {
         this.timer = undefined;
-        const start = performance.now();
-        this.rebuild();
-        this.took = performance.now() - start;
+        if (this.work) {
+          this.stale = true;
+          return;
+        }
+        this.took = 0;
+        this.advance((this.work = this.rebuild()));
       },
       Math.max(REBUILD_MS, this.took * REBUILD_PAUSE),
     );
   };
 
+  /** Some steps of a rebuild, and the rest later. */
+  private advance(work: Steps<void>) {
+    if (work !== this.work) return;
+    const start = performance.now();
+    const slice = this.map?.isMoving() ? SLICE_MS.moving : SLICE_MS.still;
+    let more = false;
+    try {
+      do more = !work.next().done;
+      while (more && performance.now() - start < slice);
+    } catch (error) {
+      more = false;
+      throw error;
+    } finally {
+      this.took += performance.now() - start;
+      if (!more) this.work = undefined;
+    }
+    if (more) this.next = setTimeout(() => this.advance(work));
+    else if (this.stale) {
+      this.stale = false;
+      this.schedule();
+    }
+  }
+
   /** Build from the tiles loaded now; nothing to do when neither they nor the terrain changed. */
-  private rebuild() {
+  private *rebuild(): Steps<void> {
     const { map, gl } = this;
     const terrain = map?.getTerrain();
     const flat = !terrain;
@@ -396,6 +436,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const loaded = map.areTilesLoaded();
     const scope: Scope = {
       map,
+      read: this.readsOf(map),
       loaded,
       flat,
       toMercator,
@@ -438,10 +479,17 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     if (source !== this.terrain) this.forget();
     this.terrain = source;
     this.lines = lines;
-    const mesh = this.build(pieces, ground, scope);
+    const built = this.build(pieces, ground, scope);
+    const mesh = built instanceof Float32Array ? built : yield* built;
+    yield;
     this.settle?.(scope, true);
-    if (lines) this.ribbonRenderer!.set(buildRibbons(this.ribbons, lines), lines);
+    yield;
+    const ribbons = lines && buildRibbons(this.ribbons, lines);
+    yield;
+    if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
     this.origin = origin;
+    this.drawnFlat = flat;
+    this.drawn?.();
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
@@ -450,7 +498,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   protected query(
-    { map }: Scope,
+    { map, read }: Scope,
     filter: FilterSpecification,
     sourceLayer = this.tiles.sourceLayer,
     anyZoom = false,
@@ -458,12 +506,13 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   ): TileFeature[] {
     if (!map.getSource(source)) return [];
     const whole = (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification;
-    const { queries } = this.readsOf(map);
+    const { queries } = read ?? this.readsOf(map);
     const text = JSON.stringify(whole);
     const key = `${source}|${sourceLayer}|${text}`;
     let found = queries.get(key);
     if (!found) {
       found = map.querySourceFeatures(source, { sourceLayer, filter: whole, validate: !checked.has(text) });
+      if (checked.size > 200) checked.clear();
       checked.add(text);
       queries.set(key, found);
     }
@@ -514,7 +563,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
   /** One for all layers that read the same tiles the same way, and every feature only once. */
   private newCutter(scope: Scope): Cutter {
-    const read = this.readsOf(scope.map);
+    const read = scope.read ?? this.readsOf(scope.map);
     const origin = scope.toMercator([0, 0]).join();
     if (read.origin !== origin) read.cuts.clear();
     read.origin = origin;

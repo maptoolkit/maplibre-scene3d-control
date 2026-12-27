@@ -1,4 +1,4 @@
-import { bar, MeshBuilder as Builder, type Vec, type Vertex } from "../mesh";
+import { bar, finish, MeshBuilder as Builder, type Steps, type Vec, type Vertex } from "../mesh";
 import { beside, block, BRIDGE_PARTS, FOOT, framesOf, SLAB, type Frame, type MeshBuilder, type Spread, type SpreadOf } from "./frames";
 import { BESIDE_DECK_M, closest, familyOf, Grid, type Bridge } from "./network";
 import { sidesOf, type Ribbon } from "../styleLines";
@@ -369,7 +369,12 @@ function addRopes(mesh: MeshBuilder, { half, at }: Deck, { from, to }: Run) {
 const SHORT_PART = 10;
 
 /** One vertex list for all bridges, see VERTEX_FLOATS; triangles. Piers keep off the `roads` on the ground where they can. */
-export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: SpreadOf = () => undefined, towersOf = placeTowers(bridges)): Float32Array {
+export function buildMesh(...input: Parameters<typeof meshSteps>): Float32Array {
+  return finish(meshSteps(...input));
+}
+
+/** {@link buildMesh} in steps. */
+export function* meshSteps(bridges: Bridge[], roads: Road[] = [], spreadOf: SpreadOf = () => undefined, towersOf = placeTowers(bridges)): Steps<Float32Array> {
   const mesh = new Builder(BRIDGE_PARTS);
   const all = bridges.map((bridge): Deck => {
     const spread = spreadOf(bridge);
@@ -506,6 +511,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: Sprea
 
   const partsAlong = new Map(all.map((deck) => [deck, partsOf(deck)]));
   for (const deck of all) {
+    yield;
     const { bridge, half, frames, at } = deck;
     const parts = partsAlong.get(deck)!;
     // Piers and arches carry the bridge itself, not its approaches.

@@ -1,6 +1,7 @@
 import type { Ground } from "../bridges/types";
 import { kindOf } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
+import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
@@ -48,9 +49,12 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     });
   }
 
-  protected build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Float32Array {
-    const tunnels = buildTunnels(pieces, ground, this.recall(scope), pieces.length ? this.ways(scope) : []);
+  protected *build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
+    const ways = pieces.length ? this.ways(scope) : [];
+    yield;
+    const tunnels = buildTunnels(pieces, ground, this.recall(scope), ways);
     this.remember(scope, tunnels);
+    yield;
     // A portal has room for the end of the road.
     this.taken = this.options.models === false ? tunnels.flatMap(({ mouths }) => mouths).map((line) => line.map(scope.toMercator)) : [];
     const looks = looksAlong(pieces);
@@ -58,6 +62,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       const sides = sidesOf(stations);
       return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: 0 })), looks: looks(kind, stations) };
     });
+    yield;
     return buildTunnelMesh(this.options.models === false ? [] : tunnels);
   }
 }

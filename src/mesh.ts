@@ -8,6 +8,17 @@ export const VERTEX_FLOATS = 11;
 export type Vertex = [x: number, y: number, base: number, offset: number, growX?: number, growY?: number, width?: number];
 export type Vec = [number, number, number];
 
+/** Work in steps: whoever runs it may do something else between two of them. */
+export type Steps<T> = Generator<void, T>;
+
+/** All steps at once. */
+export function finish<T>(steps: Steps<T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
 export class MeshBuilder<Part extends string> {
   private data = new Float32Array(1 << 16);
   private length = 0;
