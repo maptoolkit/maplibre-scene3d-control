@@ -4,7 +4,9 @@ import { overhangs } from "../groundLines";
 import { RoadLayer, type Takeover } from "../RoadLayer";
 import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
 import { looksAlong, type Look } from "../styleLines";
-import { BRIDGE_PARTS, buildMesh, deckRibbon, type Spread } from "./mesh";
+import { BRIDGE_PARTS, type Spread } from "./frames";
+import { buildMesh, deckRibbon } from "./mesh";
+import { placeTowers, type KnownRun } from "./structures";
 import { buildBridges, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import {
   BRIDGE_COLORS,
@@ -12,15 +14,20 @@ import {
   farZoom,
   kindOf,
   STAIRS_FILTER,
+  STRUCTURE_AREA_FILTER,
+  structureOf,
   type BridgeKind,
   type BridgePart,
   type BridgePiece,
+  type BridgeStructure,
   type Ground,
   type Point,
 } from "./types";
 
 /** Names and shields that go along a line. */
 const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
+/** How many stretches between towers the layer keeps in mind. */
+const KNOWN_MAX = 200;
 export interface BridgeLayerOptions extends TileOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
@@ -48,8 +55,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   private widths: { look: Look; half: number }[] = [];
   private widened = { key: "", by: new Float32Array(WIDTHS_MAX) };
 
-  protected keyOf({ kind }: BridgePiece) {
-    return `${kind}${this.step}`;
+  protected keyOf({ kind, structure }: BridgePiece) {
+    return `${kind}${structure ?? ""}${this.step}`;
   }
 
   /** As wide as the style draws the road at every zoom. */
@@ -119,7 +126,19 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       bare ? [] : bridges,
       ways.filter((way) => way.width > 0),
       (bridge) => spreads.get(bridge),
+      this.towers(bridges, scope),
     );
+  }
+
+  /** The stretches between towers seen so far, in mercator: the towers stay where they are when an end goes out of view. */
+  private known: KnownRun[] = [];
+
+  private towers(bridges: Bridge[], scope: Scope) {
+    const all = (known: KnownRun[], to: (p: Point) => Point) => known.map((run): KnownRun => ({ ...run, ends: [to(run.ends[0]), to(run.ends[1])] }));
+    const known = all(this.known, scope.fromMercator);
+    const towers = placeTowers(bridges, known, this.water(scope));
+    if (scope.loaded) this.known = all(known, scope.toMercator).slice(0, KNOWN_MAX);
+    return towers;
   }
 
   /** The arrows, names and shields that belong on the decks. */
@@ -142,14 +161,18 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const { kinds, tileZoom } = this.options;
     this.step = Math.round(scope.map.getZoom() * 2) / 2;
     const cut = this.cutter(scope);
+    const areaAt = this.structureAreas(scope);
     const collect = (filter: FilterSpecification, wanted?: (points: Point[]) => boolean) =>
       this.query(scope, filter).flatMap((feature): BridgePiece[] => {
         const { properties } = feature;
         const kind = kindOf(properties, kinds);
+        const structure = structureOf(properties);
         return kind
           ? cut(feature, wanted).map((piece) => ({
               ...piece,
               kind,
+              // `viaduct` says little of how it is built, the outline may know more.
+              structure: (structure && structure !== "viaduct" ? structure : areaAt(piece.points, Number(properties?.layer ?? 0))) ?? structure,
               ramp: properties?.ramp === 1,
               layer: Number(properties?.layer ?? 0),
               ...this.lookOf(feature),
@@ -166,4 +189,50 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     }
     return pieces;
   }
+
+  /** How a way is built after the outline of its bridge, if most of it lies in one that tells. */
+  private structureAreas(scope: Scope): (points: Point[], layer: number) => BridgeStructure | undefined {
+    const areas = this.query(scope, STRUCTURE_AREA_FILTER).flatMap(({ geometry, properties }) => {
+      const structure = structureOf(properties);
+      const polygons: number[][][][] = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+      return structure
+        ? polygons.map((rings) => ({ structure, layer: properties?.layer as number | undefined, ...areaOf(rings.map((ring) => ring.map(scope.toLocal))) }))
+        : [];
+    });
+    return (points, layer) => {
+      if (!areas.length) return undefined;
+      const probes = [0.2, 0.5, 0.8].map((t) => along(points, t));
+      const found = probes.map((p) => areas.find((area) => (area.layer ?? layer) === layer && area.has(p))?.structure);
+      return found.find((s, i) => s && found.indexOf(s) !== i);
+    };
+  }
+}
+
+/** The point at this share of a line's length. */
+function along(points: Point[], share: number): Point {
+  const lengths = points.map((p, i) => (i ? Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) : 0));
+  let rest = lengths.reduce((sum, l) => sum + l, 0) * share;
+  let i = 1;
+  while (i < points.length - 1 && rest > lengths[i]) rest -= lengths[i++];
+  const [a, b] = [points[i - 1], points[i]];
+  const t = Math.min(1, rest / (lengths[i] || 1));
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+
+/** Whether a point lies in a polygon. */
+function areaOf(rings: Point[][]): { has: (p: Point) => boolean } {
+  const [xs, ys] = [0, 1].map((k) => rings[0].map((p) => p[k]));
+  const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  return {
+    has: ([x, y]) => {
+      if (x < box[0] || x > box[2] || y < box[1] || y > box[3]) return false;
+      let inside = false;
+      for (const ring of rings)
+        for (let i = 1; i < ring.length; i++) {
+          const [[ax, ay], [bx, by]] = [ring[i - 1], ring[i]];
+          if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) inside = !inside;
+        }
+      return inside;
+    },
+  };
 }
