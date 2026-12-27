@@ -291,7 +291,6 @@ function partsOf({ bridge, at, frames, runs }: Deck): Part[] {
       return parts.length ? parts : [girder(from, to)];
     }
     switch (structure) {
-      case undefined:
       case "viaduct": {
         const arched = profile.construction === "viaduct" && !bridge.assumed && height >= ARCH_MIN_HEIGHT && length >= ARCH_MIN_LENGTH;
         return arched ? [on("arches", ARCH_CROWN, Math.max(2, Math.round(length / Math.min(22, Math.max(12, height * 0.7)))))] : [girder(from, to)];
