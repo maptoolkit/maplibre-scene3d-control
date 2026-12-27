@@ -127,26 +127,34 @@ const lengthOf = (points: Point[]) => points.reduce((sum, p, i) => (i ? sum + di
 /** Finds things by place: `near` gives everything added within one cell around a point. */
 export class Grid<T> {
   private readonly cells = new Map<number, T[]>();
+  /** What `near` found around a cell, until something is added: the same cell is asked many times over. */
+  private readonly found = new Map<number, T[]>();
   constructor(private readonly size: number) {}
   add(x: number, y: number, item: T) {
     const key = this.key(Math.floor(x / this.size), Math.floor(y / this.size));
     const cell = this.cells.get(key);
     if (cell) cell.push(item);
     else this.cells.set(key, [item]);
+    if (this.found.size) this.found.clear();
   }
   /** One number per cell: a string per lookup would cost more than all the rest. */
   private key(cx: number, cy: number) {
     return cx * 0x4000000 + cy;
   }
-  near(x: number, y: number): T[] {
+  /** Not to be changed by the caller. */
+  near(x: number, y: number): readonly T[] {
     const cx = Math.floor(x / this.size);
     const cy = Math.floor(y / this.size);
-    const found: T[] = [];
+    const key = this.key(cx, cy);
+    let found = this.found.get(key);
+    if (found) return found;
+    found = [];
     for (let i = cx - 1; i <= cx + 1; i++)
       for (let j = cy - 1; j <= cy + 1; j++) {
         const cell = this.cells.get(this.key(i, j));
         if (cell) for (const item of cell) found.push(item);
       }
+    this.found.set(key, found);
     return found;
   }
 }
@@ -734,10 +742,8 @@ function shapeDecks(
   let late = false;
   const needs = new Map<number, number>();
   // What others adapt to comes first: lower bridges, then through roads before ramps, long ones before short ones.
-  const top = (b: Bridge) => Math.max(...b.stations.map((s) => s.layer));
-  const order = bridges
-    .map((_, i) => i)
-    .sort((i, j) => top(bridges[i]) - top(bridges[j]) || +bridges[i].ramp - +bridges[j].ramp || bridges[j].length - bridges[i].length);
+  const top = bridges.map((b) => Math.max(...b.stations.map((s) => s.layer)));
+  const order = bridges.map((_, i) => i).sort((i, j) => top[i] - top[j] || +bridges[i].ramp - +bridges[j].ramp || bridges[j].length - bridges[i].length);
   const size = 24;
   const done = new Grid<{ bridge: Bridge; i: number; ends: [number, number] }>(size);
   /** Whether `other` starts or ends where `s` is: at the same junction or side by side. */

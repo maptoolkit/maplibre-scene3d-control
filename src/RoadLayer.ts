@@ -66,12 +66,14 @@ export class Takeover {
     // Without terrain most of the layers draw nothing.
     const now = [...this.taken.values()].filter(({ onFlat }) => onFlat || !scope.flat);
     const all = now.flatMap(({ lines }) => lines);
-    const from = ["any", ON_GROUND, ...now.flatMap(({ from }) => (from ? [from] : []))] as never;
+    const others = now.flatMap(({ from }) => (from ? [from] : []));
     if (!all.length && !this.key) return;
     const without = cutter(all.map((line) => line.map(scope.fromMercator)));
     // Not from coarse terrain while tiles still load: every change makes MapLibre draw the ground anew.
     if (taken && scope.loaded) {
-      const found = all.length ? query(from).filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(points).cut)) : [];
+      // The ways on the ground as the layers read them anyway, and what else is asked for.
+      const from = all.length ? [...query(ON_GROUND), ...(others.length ? query(["all", ["!", ON_GROUND], ["any", ...others]] as never) : [])] : [];
+      const found = from.filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(points).cut));
       this.ids = [...new Set(found.map(({ id }) => id!))];
     }
     const { ids } = this;
