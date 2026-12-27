@@ -1,10 +1,31 @@
 import type { FilterSpecification } from "maplibre-gl";
 
 /** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
-export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path";
+export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path" | "steel";
 
 /** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
+
+/** How a bridge is built, as far as the tiles tell (`structure`, from OSM's `bridge:structure` and `bridge`). */
+export const BRIDGE_STRUCTURES = [
+  "arch",
+  "beam",
+  "boardwalk",
+  "cable-stayed",
+  "cantilever",
+  "clapper",
+  "covered",
+  "floating",
+  "humpback",
+  "movable",
+  "simple-suspension",
+  "suspension",
+  "trestle",
+  "truss",
+  "viaduct",
+] as const;
+export type BridgeStructure = (typeof BRIDGE_STRUCTURES)[number];
+export const structureOf = (properties: Record<string, unknown> | null) => BRIDGE_STRUCTURES.find((s) => s === properties?.structure);
 
 /** What a kind of bridge looks like. Lengths in metres. Heights are fixed offsets; the terrain decides the rest. */
 export interface BridgeProfile {
@@ -169,6 +190,9 @@ export const bridgeAreaFilter = (tileZoom: number, far: boolean) => [
   ["==", ["get", "type"], "bridge"],
 ];
 
+/** Those outlines that tell how the bridge is built: many bridges have it only there. */
+export const STRUCTURE_AREA_FILTER = ["all", ["==", ["get", "type"], "bridge"], ["has", "structure"]] as unknown as FilterSpecification;
+
 /** Steps on the ground; those that end where a path's bridge does lead up to it. */
 export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
 
@@ -179,6 +203,7 @@ export const BRIDGE_COLORS: Record<BridgePart, string> = {
   ramp: "hsl(225, 30%, 100%)",
   ballast: "#d1ccc2",
   path: "hsl(225, 15%, 85%)",
+  steel: "#c3c5c9",
 };
 
 /** Metres in a local plane, x to the east, y to the north. */
@@ -191,6 +216,7 @@ export interface BridgePiece {
   ramp?: boolean;
   /** The OSM `layer`: which of two crossing bridges is on top. */
   layer?: number;
+  structure?: BridgeStructure;
   /** What the tiles say of the road, and the zoom of the tile. */
   properties?: Record<string, unknown>;
   tileZoom?: number;

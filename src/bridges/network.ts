@@ -1,5 +1,6 @@
 import { approaches } from "./approaches";
-import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type Ground, type Point, type Road } from "./types";
+import { shapeRuns } from "./structures";
+import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type BridgeStructure, type Ground, type Point, type Road } from "./types";
 
 /** Ends this close (m) are the same point: tile coordinates are rounded, differently on both sides of a tile edge. */
 export const SNAP_M = 1.5;
@@ -48,6 +49,8 @@ const LOW_GROUND_SHARE = 0.25;
 const LONG_M = 500;
 const LONG_PER_M = 250;
 const LONG_MOST_M = 6;
+/** What lies low over the ground or the water, whatever the kind of road: its clearance (m). */
+const LOW: Partial<Record<BridgeStructure, number>> = { boardwalk: 1, clapper: 1.2, floating: 1.5, "simple-suspension": 2.5 };
 /** The deck stays this far (m) above the terrain between its ends. */
 const DECK_ABOVE_GROUND_M = 0.3;
 
@@ -59,6 +62,8 @@ export interface Station {
   ground: number;
   /** The OSM `layer` of the stretch up to here. */
   layer: number;
+  /** How that stretch is built, if the tiles tell. */
+  structure?: BridgeStructure;
   /** Height of the deck that comes from the terrain, so it moves with the terrain's exaggeration. */
   base: number;
   /** Height on top of `base` that does not: the camber over flat ground. */
@@ -76,6 +81,8 @@ export interface Bridge {
   carried: boolean;
   /** Whether the start / the end stands on the ground, on an abutment. */
   abutment: [start: boolean, end: boolean];
+  /** Whether it goes on beyond the start / the end in a tile that has not loaded. */
+  open: [start: boolean, end: boolean];
   /** How far (m) the deck goes along the ground beyond the start / the end of the bridge itself, up to the abutment. */
   approach: [start: number, end: number];
   /** Whether the heights rest on something known at both ends, not on a guess for what has not loaded. */
@@ -91,6 +98,8 @@ interface Edge {
   points: Point[];
   /** The OSM `layer` of every segment. */
   layers: number[];
+  /** ... and how it is built. */
+  structures: (BridgeStructure | undefined)[];
   kind: BridgeKind;
   ramp: boolean;
   nodes: [number, number];
@@ -233,7 +242,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   };
   const edges: (Edge | null)[] = [];
   const ringEnds = new Set<number>();
-  for (const { points, kind, ramp, layer, open } of pieces) {
+  for (const { points, kind, ramp, layer, structure, open } of pieces) {
     const ends: [number, number] = [nodeAt(points[0], familyOf(kind)), nodeAt(points[points.length - 1], familyOf(kind))];
     if (ends[0] === ends[1] && lengthOf(points) < SNAP_M * 2) continue;
     if (ends[0] === ends[1]) ringEnds.add(ends[0]);
@@ -241,7 +250,8 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
       nodes[n].edges.add(edges.length);
       nodes[n].open ||= !!open?.[i];
     });
-    edges.push({ points, layers: points.slice(1).map(() => layer ?? 0), kind, ramp: !!ramp, nodes: ends });
+    const all = <T>(value: T) => points.slice(1).map(() => value);
+    edges.push({ points, layers: all(layer ?? 0), structures: all(structure), kind, ramp: !!ramp, nodes: ends });
   }
 
   // Bridges side by side that meet at their end, as tracks at a switch: each has an end of its own, or neither would go on to the bank.
@@ -275,10 +285,17 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     const other = (e: Edge) => (e.nodes[0] === n ? e.nodes[1] : e.nodes[0]);
     const [from, to] = [other(a), other(b)];
     if (from === to) return; // two ways between the same points: a ring, not a line
-    const oriented = (e: Edge, forward: boolean) => (forward ? e : { points: [...e.points].reverse(), layers: [...e.layers].reverse() });
+    const oriented = (e: Edge, forward: boolean) =>
+      forward ? e : { points: [...e.points].reverse(), layers: [...e.layers].reverse(), structures: [...e.structures].reverse() };
     const head = oriented(a, a.nodes[1] === n);
     const tail = oriented(b, b.nodes[0] === n);
-    edges[i] = { ...a, points: [...head.points, ...tail.points.slice(1)], layers: [...head.layers, ...tail.layers], nodes: [from, to] };
+    edges[i] = {
+      ...a,
+      points: [...head.points, ...tail.points.slice(1)],
+      layers: [...head.layers, ...tail.layers],
+      structures: [...head.structures, ...tail.structures],
+      nodes: [from, to],
+    };
     edges[j] = null;
     nodes[to].edges.delete(j);
     nodes[to].edges.add(i);
@@ -345,6 +362,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
         ground: s.ground ?? known.reduce((best, k) => (Math.abs(k.at - s.at) < Math.abs(best.at - s.at) ? k : best), known[0])?.ground ?? level[edge.nodes[0]],
       })),
       abutment: edge.nodes.map((n) => links[n].length === 1 && !nodes[n].open) as [boolean, boolean],
+      open: edge.nodes.map((n) => nodes[n].open) as [boolean, boolean],
       approach: approach[i],
       settled: false,
       assumed: false,
@@ -422,6 +440,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     bridge.assumed = !!least && bridge.stations.every((s, k) => s.base - least[k] < STACK_M + 1 && s.base - s.ground < height + STACK_M + 1);
   });
   lowerDecks(bridges, ends);
+  bridges.forEach(shapeRuns);
   bridges.forEach(emerge);
   return bridges;
 }
@@ -567,10 +586,12 @@ function clearancesOf(bridges: Bridge[], ends: [number, number][], links: Link[]
     const steepest = over ? grade : Math.min(grade, LEVEL_GRADE);
     const [start, end] = ends[b].map((n) => away.get(n) ?? Infinity);
     const low = lowGround(stations);
-    const least = stations.map((s, i) => low[i] + Math.min(height, steepest * Math.min(start + s.at, end + bridge.length - s.at)));
+    const least = stations.map((s, i) => low[i] + Math.min(lowOf(s) ?? height, steepest * Math.min(start + s.at, end + bridge.length - s.at)));
     return { height, stations: least, nodes: [least[0], least[least.length - 1]] };
   });
 }
+
+const lowOf = ({ structure }: Station) => structure && LOW[structure];
 
 /** The lower ground around each station, see LOW_GROUND_M. */
 function lowGround(stations: Station[]): number[] {
@@ -643,8 +664,10 @@ function extend(edges: Edge[], nodes: { point: Point; edges: Set<number>; open: 
     const e = edges[i];
     const layer = e.layers[end ? e.layers.length - 1 : 0];
     const layers = line.map(() => layer);
+    const structures = line.map(() => undefined);
     e.points = end ? [...e.points, ...line] : [...[...line].reverse(), ...e.points];
     e.layers = end ? [...e.layers, ...layers] : [...layers, ...e.layers];
+    e.structures = end ? [...e.structures, ...structures] : [...structures, ...e.structures];
     nodes[e.nodes[end]].point = line[line.length - 1];
     added[i][end] = lengthOf([at, ...line]);
   });
@@ -822,7 +845,8 @@ function shapeDecks(
     // On flat ground the terrain shows nothing to cross: rise towards the clearance, as far as the slope allows.
     if (bridge.abutment[0] && bridge.abutment[1]) {
       const { grade } = BRIDGE_PROFILES[bridge.kind];
-      const clearance = clearances[index].height;
+      const lows = stations.map(lowOf).filter((h) => h !== undefined);
+      const clearance = lows.length > stations.length / 2 ? Math.min(...lows) : clearances[index].height;
       const highest = Math.max(...stations.map((s) => s.base - s.ground));
       const steepest = overWays.has(bridge) ? grade : Math.min(grade, LEVEL_GRADE);
       const rise = Math.min(Math.max(0, clearance - highest), (steepest * bridge.length) / Math.PI);
@@ -977,8 +1001,8 @@ export function crossing(a: Point, b: Point, c: Point, d: Point): number | undef
 }
 
 /** The line's own points and enough between them that no two are farther apart than STATION_M. */
-function stationsAlong({ points, layers }: Edge): { x: number; y: number; at: number; layer: number }[] {
-  const out = [{ x: points[0][0], y: points[0][1], at: 0, layer: layers[0] }];
+function stationsAlong({ points, layers, structures }: Edge): Pick<Station, "x" | "y" | "at" | "layer" | "structure">[] {
+  const out = [{ x: points[0][0], y: points[0][1], at: 0, layer: layers[0], structure: structures[0] }];
   for (let i = 1; i < points.length; i++) {
     const [a, b] = [points[i - 1], points[i]];
     const d = distance(a, b);
@@ -986,7 +1010,13 @@ function stationsAlong({ points, layers }: Edge): { x: number; y: number; at: nu
     const n = Math.ceil(d / STATION_M);
     const start = out[out.length - 1].at;
     for (let k = 1; k <= n; k++)
-      out.push({ x: a[0] + ((b[0] - a[0]) * k) / n, y: a[1] + ((b[1] - a[1]) * k) / n, at: start + (d * k) / n, layer: layers[i - 1] });
+      out.push({
+        x: a[0] + ((b[0] - a[0]) * k) / n,
+        y: a[1] + ((b[1] - a[1]) * k) / n,
+        at: start + (d * k) / n,
+        layer: layers[i - 1],
+        structure: structures[i - 1],
+      });
   }
   return out;
 }
