@@ -20,7 +20,11 @@ const metresPerPixel = (zoom: number, latitude: number) => (EQUATOR_PX * Math.co
 const GLOW = 0.2;
 const isGlow = (blur: number, width: number) => blur > width * GLOW;
 
-type Evaluate = (zoom: number, properties: Record<string, unknown>, globalState: Record<string, unknown>) => unknown;
+interface Evaluate {
+  (zoom: number, properties: Record<string, unknown>, globalState: Record<string, unknown>): unknown;
+  /** Whether it depends on both the zoom and the feature: MapLibre then takes the zoom of the tile, up to one more. */
+  byTile?: boolean;
+}
 type Name = "line-color" | "line-opacity" | "line-width" | "line-gap-width" | "line-blur" | "line-offset" | "line-dasharray" | "line-cap";
 type Color = { r: number; g: number; b: number; a: number };
 const PAINT = ["line-color", "line-opacity", "line-width", "line-gap-width", "line-blur", "line-offset", "line-dasharray"] as const;
@@ -59,7 +63,10 @@ function compile(name: Name, value: unknown): Evaluate {
   } catch {
     return () => undefined;
   }
-  return (zoom, properties, globalState) => expression.evaluate({ zoom, globalState } as never, { type: LINE_STRING, properties } as never, {});
+  const evaluate: Evaluate = (zoom, properties, globalState) =>
+    expression.evaluate({ zoom, globalState } as never, { type: LINE_STRING, properties } as never, {});
+  evaluate.byTile = (expression as { kind?: string }).kind === "composite";
+  return evaluate;
 }
 
 interface Drawn {
@@ -138,16 +145,17 @@ export class StyleLines {
     return lines;
   }
 
-  /** How far (m) the lines of a feature reach to each side of it, without shadows and glows. */
-  reachOf(look: Look, zoom: number, latitude: number, globalState = this.globalState): number {
-    return Math.max(0, ...this.linesOf(look).map((line) => this.edgeOf(line, zoom, latitude, globalState)));
+  /** How far (m) the lines of a feature reach to each side of it, without shadows and glows; with `tileZoom` as MapLibre draws them on the ground in a tile of that zoom. */
+  reachOf(look: Look, zoom: number, latitude: number, globalState = this.globalState, tileZoom?: number): number {
+    return Math.max(0, ...this.linesOf(look).map((line) => this.edgeOf(line, zoom, latitude, globalState, tileZoom)));
   }
 
-  private edgeOf(line: number, zoom: number, latitude: number, globalState: Record<string, unknown>): number {
+  private edgeOf(line: number, zoom: number, latitude: number, globalState: Record<string, unknown>, tileZoom = zoom): number {
     const { layer, properties } = this.entries[line];
     const { evaluate, minzoom, maxzoom } = this.layers[layer];
     if (zoom < minzoom || zoom >= maxzoom) return 0;
-    const value = (name: Name) => evaluate[name](zoom, properties, globalState);
+    const inTile = Math.max(tileZoom, Math.min(tileZoom + 1, zoom));
+    const value = (name: Name) => evaluate[name](evaluate[name].byTile ? inTile : zoom, properties, globalState);
     const number = (name: Name) => Number(value(name) ?? 0);
     const width = number("line-width");
     const color = value("line-color") as Color | undefined;

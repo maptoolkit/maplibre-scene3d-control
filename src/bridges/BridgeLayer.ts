@@ -8,6 +8,7 @@ import { BRIDGE_PARTS, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
 import { levelOf, type OutlinesAt } from "./groups";
+import { platformsBeside } from "./platforms";
 import { placeTowers, type KnownRun } from "./structures";
 import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import {
@@ -16,6 +17,7 @@ import {
   bridgeFilter,
   farZoom,
   kindOf,
+  PLATFORM_FILTER,
   STAIRS_FILTER,
   STRUCTURE_AREA_FILTER,
   structureOf,
@@ -27,6 +29,8 @@ import {
   type Point,
 } from "./types";
 
+/** A deck gets no more than this many times as wide towards its end. */
+const FLARE_MAX = 2;
 /** How many stretches between towers the layer keeps in mind. */
 const KNOWN_MAX = 200;
 /** The types of water with ships. Lakes and lagoons have low bridges, however wide they are, and the sea has both kinds. */
@@ -113,6 +117,35 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     };
   }
 
+  /**
+   * How much wider than a deck its road is at the ends on the ground: near the camera of a tilted map the tiles have a
+   * higher zoom than the map, and MapLibre takes widths that depend on the kind of road for that one.
+   */
+  private flares({ map, toMercator }: Scope) {
+    const lines = this.options.lines?.();
+    const [zoom, latitude, globalState] = [map.getZoom(), map.getCenter().lat, map.getGlobalState?.() ?? {}];
+    const tiles = new Map<string, number>();
+    for (const { canonical, overscaledZ } of map.coveringTiles?.({ tileSize: 512 }) ?? [])
+      if (overscaledZ > zoom) tiles.set(`${canonical.z}/${canonical.x}/${canonical.y}`, overscaledZ);
+    const zooms = new Set([...tiles.keys()].map((key) => Number(key.split("/")[0])));
+    const flareOf = ({ x, y }: { x: number; y: number }, look: Look | undefined) => {
+      const at = toMercator([x, y]);
+      for (const z of zooms) {
+        const tileZoom = tiles.get(`${z}/${Math.floor(at[0] * 2 ** z)}/${Math.floor(at[1] * 2 ** z)}`);
+        if (!tileZoom || !look || !lines) continue;
+        const wider = lines.reachOf(look, zoom, latitude, globalState, tileZoom) / lines.reachOf(look, zoom, latitude, globalState);
+        return wider > 1 ? Math.min(FLARE_MAX, wider) : 1;
+      }
+      return 1;
+    };
+    return ({ stations, abutment }: Bridge, looks: (Look | undefined)[]): Bridge["flare"] => {
+      if (!tiles.size || !lines) return undefined;
+      const last = stations.length - 1;
+      const flare: Bridge["flare"] = [abutment[0] ? flareOf(stations[0], looks[0]) : 1, abutment[1] ? flareOf(stations[last], looks[last - 1]) : 1];
+      return flare[0] > 1 || flare[1] > 1 ? flare : undefined;
+    };
+  }
+
   /** The ways on landmarks, also those that are no bridges in the tiles. */
   private flagged: BridgePiece[] = [];
 
@@ -128,6 +161,9 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
     yield;
     this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
+    const platforms = platformsBeside(this.platforms, bridges, ground);
+    this.taken.push(...platforms.map(({ piece }) => piece.points.map(scope.toMercator)));
+    this.takenFrom = platforms.length ? PLATFORM_FILTER : undefined;
     // The style's own lines are on all decks, and that of a road is as wide as they are.
     const bare = this.options.models === false;
     const hasRoutes = this.options.lines?.().hasRoutes ?? false;
@@ -136,17 +172,23 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       (hasRoutes ? ways : []).flatMap(({ points, family, look }) => (family && look ? [{ points, kind: family, ...look }] : [])),
     );
     const spreadOf = this.spreads(scope);
+    const flareOf = this.flares(scope);
     const spreads = new Map<Bridge, Spread | undefined>();
     this.ribbons = bridges.map((bridge) => {
       const family = familyOf(bridge.kind);
       const along = looks(bridge.kind, bridge.stations, family);
       const spread = !bare && family === "road" ? spreadOf(along) : undefined;
       spreads.set(bridge, spread);
+      if (spread) bridge.flare = flareOf(bridge, along);
       return deckRibbon(bridge, along, bare, spread);
     });
+    for (const { piece, bridge } of platforms) {
+      const { properties = {}, tileZoom = this.tiles.tileZoom } = piece;
+      this.ribbons.push(deckRibbon(bridge, Array(bridge.stations.length - 1).fill({ properties, tileZoom }), bare));
+    }
     yield;
     return yield* meshSteps(
-      bare ? [] : bridges,
+      bare ? [] : [...bridges, ...platforms.map(({ bridge }) => bridge)],
       ways.filter((way) => way.width > 0),
       (bridge) => spreads.get(bridge),
       this.towers(bridges, scope),
@@ -182,6 +224,9 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     return towers;
   }
 
+  /** The platforms on bridges, which are no bridges of their own. */
+  private platforms: BridgePiece[] = [];
+
   protected pieces(scope: Scope): BridgePiece[] {
     const { kinds, tileZoom } = this.options;
     this.step = Math.round(scope.map.getZoom() * 2) / 2;
@@ -206,6 +251,11 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
           : [];
       });
     const pieces = collect(bridgeFilter(kinds, tileZoom, this.options.far?.() ?? true));
+    this.platforms = kinds.includes("path")
+      ? this.query(scope, PLATFORM_FILTER).flatMap((feature) =>
+          cut(feature).map((piece): BridgePiece => ({ ...piece, kind: "path", layer: Number(feature.properties?.layer ?? 0), ...this.lookOf(feature) })),
+        )
+      : [];
     // The stairs up to a path's bridge are not part of it in the data.
     if (kinds.includes("path") && kinds.includes("steps")) {
       const ends = new Grid<Point>(SNAP_M);

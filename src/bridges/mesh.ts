@@ -1,5 +1,5 @@
 import { bar, finish, MeshBuilder as Builder, type Steps, type Vec, type Vertex } from "../mesh";
-import { beside, block, BRIDGE_PARTS, FOOT, framesOf, SLAB, type Frame, type MeshBuilder, type Spread, type SpreadOf } from "./frames";
+import { beside, block, BRIDGE_PARTS, flareAt, FOOT, framesOf, SLAB, type Frame, type MeshBuilder, type Spread, type SpreadOf } from "./frames";
 import { BESIDE_DECK_M, closest, familyOf, Grid, type Bridge, type Family, type Station } from "./network";
 import { levelOf, sharesOutline } from "./groups";
 import { sidesOf, type Ribbon } from "../styleLines";
@@ -135,7 +135,10 @@ const isInRoad = ({ carried, kind }: Bridge, { host }: Station) => familyOf(kind
 /** The course of the style's lines on a deck, or where it would be: `bare`. */
 export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"], bare = false, spread?: Spread): Ribbon {
   const { frames } = framesOf(bridge, spread);
-  const sides = sidesOf(bridge.stations);
+  const sides = sidesOf(bridge.stations).map(([x, y], i): Point => {
+    const f = flareAt(bridge, bridge.stations[i].at);
+    return [x * f, y * f];
+  });
   const points = frames.map(({ x, y, base, deck }, i) => {
     const s = bridge.stations[i];
     return { x, y, base, offset: deck + (isInRoad(bridge, s) ? ABOVE_OTHER_DECK : ABOVE_DECK), side: sides[i], at: s.at };

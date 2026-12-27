@@ -89,6 +89,8 @@ export interface Station {
 
 /** A bridge between two abutments, or between an abutment and a junction. */
 export interface Bridge {
+  /** How many times as wide as elsewhere the deck gets towards its start / end, to meet a road that is drawn wider on the ground. */
+  flare?: [start: number, end: number];
   kind: BridgeKind;
   ramp: boolean;
   width: number;
