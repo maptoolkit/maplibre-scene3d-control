@@ -1,5 +1,6 @@
 import { finish, type Steps } from "../mesh";
 import { approaches } from "./approaches";
+import { NARROW_M, shipRoom } from "./fairways";
 import { shapeRuns } from "./structures";
 import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type BridgeStructure, type Ground, type Point, type Road } from "./types";
 
@@ -19,6 +20,8 @@ const BESIDE_M = 8;
 const MAX_GRADE = 0.06;
 /** The steepest a bridge gets off an abutment to clear what it crosses (m per m); beyond that it passes too low. */
 const STEEPEST = 0.12;
+/** For ships a city railway climbs like this (m per m): it may well be the lower deck of a road. */
+const CITY_RAIL_GRADE = 0.03;
 /** Gap (m) between the deck of a road and a path that still belongs to its bridge. */
 export const BESIDE_DECK_M = 4;
 /** Over water or nothing at all the deck rises only this much (m per m) towards its clearance: nothing would pass under a hump. */
@@ -242,8 +245,14 @@ export function buildBridges(...input: Parameters<typeof bridgeSteps>): Bridge[]
   return finish(bridgeSteps(...input));
 }
 
-/** {@link buildBridges} in steps. */
-export function* bridgeSteps(input: BridgePiece[], ground: Ground, recall: Recall = () => undefined, ways: Road[] = []): Steps<Bridge[]> {
+/** {@link buildBridges} in steps. `ships` tells whether a point lies in water that ships may use. */
+export function* bridgeSteps(
+  input: BridgePiece[],
+  ground: Ground,
+  recall: Recall = () => undefined,
+  ways: Road[] = [],
+  ships: (p: Point) => boolean = () => false,
+): Steps<Bridge[]> {
   const pieces = splitAtJunctions(input.filter((p) => p.points.length > 1 && lengthOf(p.points) > 0.5));
 
   // Nodes: the ends, those within SNAP_M as one.
@@ -393,13 +402,17 @@ export function* bridgeSteps(input: BridgePiece[], ground: Ground, recall: Recal
   const isHeld = (n: number) => (links[n].length === 1 && !nodes[n].open) || nodes[n].meets !== undefined;
   const floors: Floors = new Map();
   const overWays = crossesWays(bridges, ways);
+  yield;
   const clearances = clearancesOf(
     bridges,
     ends,
     links,
     overWays,
     nodes.map(({ open }) => open),
+    given,
+    ships,
   );
+  yield;
   clearances.forEach(({ stations, nodes: own }, b) => {
     if (!stations) return;
     ends[b].forEach((n, end) => (least[n] = Math.max(least[n], own[end])));
@@ -570,9 +583,18 @@ interface Clearance {
 
 /**
  * What the bridges of a network need as clearance: it grows from the abutments with the way to the nearest one, and an
- * end out of view is none. A bridge between two abutments of its own gets a camber instead, see {@link shapeDecks}.
+ * end out of view is none. A bridge between two abutments of its own gets a camber instead, see {@link shapeDecks},
+ * unless ships pass below.
  */
-function clearancesOf(bridges: Bridge[], ends: [number, number][], links: Link[][], overWays: Set<Bridge>, open: boolean[]): Clearance[] {
+function clearancesOf(
+  bridges: Bridge[],
+  ends: [number, number][],
+  links: Link[][],
+  overWays: Set<Bridge>,
+  open: boolean[],
+  given: (number | undefined)[],
+  ships: (p: Point) => boolean,
+): Clearance[] {
   const double = upperDecks(bridges);
   // Over water, unless one of its bridges is over a road.
   const group = links.map(() => -1);
@@ -600,19 +622,58 @@ function clearancesOf(bridges: Bridge[], ends: [number, number][], links: Link[]
     links,
     links.flatMap((own, n) => (own.length === 1 && !open[n] ? [n] : [])),
   );
+  /** By the grade: how high a bridge gets at a node on its way from the ends whose height is known. */
+  const climbs = new Map<number, number[]>();
+  const climbTo = (n: number, grade: number) => {
+    let reach = climbs.get(grade);
+    if (!reach) climbs.set(grade, (reach = climbsFrom(links, given, grade)));
+    return reach[n];
+  };
   return bridges.map((bridge, b): Clearance => {
     const { over, length } = groups[group[ends[b][0]]];
     const { clearance, grade } = BRIDGE_PROFILES[bridge.kind];
     const height = clearance + (over ? 0 : Math.min(LONG_MOST_M, Math.max(0, length - LONG_M) / LONG_PER_M)) + (double.has(bridge) ? LOWER_DECK_M : 0);
     const { stations } = bridge;
-    const none: Clearance = { height, nodes: [-1e4, -1e4] };
-    if ((bridge.abutment[0] && bridge.abutment[1]) || familyOf(bridge.kind) === "path") return none;
+    const whole = bridge.abutment[0] && bridge.abutment[1];
+    const alone = whole || familyOf(bridge.kind) === "path";
+    // Room for ships, as far as the slope allows on the way from the ends.
+    const room = whole && bridge.length < NARROW_M ? undefined : shipRoom(stations, bridge.open, ships);
+    if (alone && !room) return { height, nodes: [-1e4, -1e4] };
+    const low = lowGround(stations);
+    const climb = bridge.kind === "light_rail" || bridge.kind === "tram" ? CITY_RAIL_GRADE : grade;
+    const under = double.has(bridge) ? LOWER_DECK_M : 0;
+    const [climbStart, climbEnd] = room ? ends[b].map((n) => climbTo(n, climb)) : [];
+    const above = room?.map((h, i) =>
+      h ? Math.min(low[i] + h + under, climbStart + climb * stations[i].at, climbEnd + climb * (bridge.length - stations[i].at)) : -1e4,
+    );
+    const toNode = (end: 0 | 1) =>
+      above?.reduce((most, h, i) => Math.max(most, h - climb * (end ? bridge.length - stations[i].at : stations[i].at)), -1e4) ?? -1e4;
+    if (alone) return { height, stations: above, nodes: [toNode(0), toNode(1)] };
     const steepest = over ? grade : Math.min(grade, LEVEL_GRADE);
     const [start, end] = ends[b].map((n) => away.get(n) ?? Infinity);
-    const low = lowGround(stations);
-    const least = stations.map((s, i) => low[i] + Math.min(lowOf(s) ?? height, steepest * Math.min(start + s.at, end + bridge.length - s.at)));
-    return { height, stations: least, nodes: [least[0], least[least.length - 1]] };
+    const least = stations.map((s, i) =>
+      Math.max(low[i] + Math.min(lowOf(s) ?? height, steepest * Math.min(start + s.at, end + bridge.length - s.at)), above?.[i] ?? -1e4),
+    );
+    return { height, stations: least, nodes: [Math.max(least[0], toNode(0)), Math.max(least[least.length - 1], toNode(1))] };
   });
+}
+
+/** How high each node can be if the network climbs by `grade` (m per m) from the nodes with a `given` height; Infinity where none is in reach. */
+function climbsFrom(links: Link[][], given: (number | undefined)[], grade: number): number[] {
+  const reach = given.map((h) => h ?? Infinity);
+  let queue = new Set(reach.flatMap((h, n) => (h < Infinity ? [n] : [])));
+  while (queue.size) {
+    const next = new Set<number>();
+    for (const n of queue)
+      for (const { to, length } of links[n]) {
+        const h = reach[n] + length * grade;
+        if (h >= reach[to] - 1e-6) continue;
+        reach[to] = h;
+        next.add(to);
+      }
+    queue = next;
+  }
+  return reach;
 }
 
 const lowOf = ({ structure }: Station) => structure && LOW[structure];

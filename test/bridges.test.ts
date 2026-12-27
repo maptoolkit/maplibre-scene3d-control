@@ -4,6 +4,7 @@ import { clipLine } from "../src/MeshLayer";
 import { BRIDGE_PARTS } from "../src/bridges/frames";
 import { buildMesh, meshSteps } from "../src/bridges/mesh";
 import { finish, VERTEX_FLOATS } from "../src/mesh";
+import { shipRoom } from "../src/bridges/fairways";
 import { bridgeSteps, buildBridges, Grid, rising } from "../src/bridges/network";
 import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
@@ -439,6 +440,71 @@ describe("buildBridges", () => {
       const at = (x: number) => heights(long)[long.stations.findIndex((s) => Math.abs(s.x - x) < 15)];
       expect(at(500) - at(3500)).toBeGreaterThan(1);
       expect(Math.abs(at(2000) - at(3500))).toBeLessThan(1);
+    });
+  });
+
+  describe("over water with ships", () => {
+    /** A river 300 m wide, 8 m below its banks, between x = 100 and 400. */
+    const banks = (x: number) => (x < 90 || x > 410 ? 108 : 100);
+    const river = ([x]: Point) => x > 100 && x < 400;
+    const build = (from: number, to: number, extra: Partial<BridgePiece> = {}, water = river) =>
+      buildBridges(
+        [
+          piece(
+            [
+              [from, 0],
+              [to, 0],
+            ],
+            extra,
+          ),
+        ],
+        banks,
+        undefined,
+        [],
+        water,
+      )[0];
+    const at = (bridge: ReturnType<typeof build>, x: number) => {
+      const s = bridge.stations.reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a));
+      return s.base + s.camber;
+    };
+
+    it("leaves room for them, whatever the kind of bridge, and starts at its banks", () => {
+      for (const kind of ["motorway", "primary", "light_rail"] as const) {
+        const bridge = build(0, 500, { kind });
+        for (const x of [150, 250, 350]) expect(at(bridge, x)).toBeCloseTo(111, 1);
+        expect(at(bridge, 0)).toBeCloseTo(108);
+        expect(at(bridge, 500)).toBeCloseTo(108);
+      }
+      expect(
+        at(
+          build(0, 500, {}, () => false),
+          250,
+        ),
+      ).toBeLessThan(109);
+    });
+
+    it("has the same height there when only a part has loaded", () => {
+      for (const [from, to] of [
+        [0, 300],
+        [200, 500],
+        [200, 300],
+      ])
+        expect(at(build(from, to, { open: [from > 0, to < 500] }), 250)).toBeCloseTo(111, 1);
+    });
+
+    it("climbs no steeper than its kind allows", () => {
+      const { stations } = build(80, 420, { kind: "railway" });
+      const highest = Math.max(...stations.map((s) => s.base + s.camber));
+      expect(highest).toBeGreaterThan(110);
+      expect(highest).toBeLessThan(108 + 0.015 * 170 + 0.1);
+    });
+
+    it("stays low over narrow water, and measures it beyond a junction in the middle", () => {
+      const line = Array.from({ length: 41 }, (_, i) => ({ x: i * 10, y: 0, at: i * 10 }));
+      expect(shipRoom(line, [false, false], ([x]) => x > 100 && x < 170)).toBeUndefined();
+      expect(shipRoom(line, [false, false], ([x]) => x > 100 && x < 220)?.[16]).toBeCloseTo(6.5, 0);
+      // The deck ends in the middle of the river: another one goes on there.
+      expect(shipRoom(line, [false, false], ([x]) => x > 340 && x < 640)?.[40]).toBe(11);
     });
   });
 

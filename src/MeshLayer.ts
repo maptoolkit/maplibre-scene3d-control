@@ -524,9 +524,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     return { properties: properties ?? {}, tileZoom: tile?.z ?? this.tiles.tileZoom };
   }
 
-  /** Whether a point lies in a lake, a river's bed or the sea, in the tiles loaded now. */
-  protected water(scope: Scope): (p: Point) => boolean {
-    const filter = ["all", ["in", ["geometry-type"], ["literal", ["Polygon", "MultiPolygon"]]], ["!=", ["get", "intermittent"], 1]] as never;
+  /** Whether a point lies in a lake, a river's bed or the sea, in the tiles loaded now; with `types` only in water of these. */
+  protected water(scope: Scope, types?: readonly string[]): (p: Point) => boolean {
+    const filter = [
+      "all",
+      ["in", ["geometry-type"], ["literal", ["Polygon", "MultiPolygon"]]],
+      ["!=", ["get", "intermittent"], 1],
+      ...(types ? [["in", ["get", "type"], ["literal", types]]] : []),
+    ] as never;
     let polygons: { box: [number, number, number, number]; rings: number[][][] }[] | undefined;
     const load = () =>
       this.query(scope, filter, "water").flatMap(({ geometry }) =>
