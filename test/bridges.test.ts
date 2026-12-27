@@ -2,9 +2,9 @@ import { featureFilter } from "@maplibre/maplibre-gl-style-spec";
 import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/MeshLayer";
 import { BRIDGE_PARTS } from "../src/bridges/frames";
-import { buildMesh } from "../src/bridges/mesh";
-import { VERTEX_FLOATS } from "../src/mesh";
-import { buildBridges, rising } from "../src/bridges/network";
+import { buildMesh, meshSteps } from "../src/bridges/mesh";
+import { finish, VERTEX_FLOATS } from "../src/mesh";
+import { bridgeSteps, buildBridges, Grid, rising } from "../src/bridges/network";
 import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
@@ -833,6 +833,45 @@ describe("approaches", () => {
           .every((n) => typeof n === "string" || Number.isFinite(n)),
       ),
     ).toBe(true);
+  });
+});
+
+describe("in steps", () => {
+  const pieces = [
+    piece([
+      [-50, 0],
+      [450, 0],
+    ]),
+    piece(
+      [
+        [200, -80],
+        [200, 80],
+      ],
+      { kind: "path", layer: 1 },
+    ),
+  ];
+  const ground = (x: number) => valley(x);
+
+  it("builds the same bridges and the same mesh as at once", () => {
+    const steps = bridgeSteps(pieces, ground);
+    let count = 0;
+    let step = steps.next();
+    for (; !step.done; step = steps.next()) count++;
+    expect(count).toBeGreaterThan(pieces.length);
+    expect(step.value).toEqual(buildBridges(pieces, ground));
+    expect(finish(meshSteps(step.value))).toEqual(buildMesh(buildBridges(pieces, ground)));
+  });
+});
+
+describe("Grid", () => {
+  it("finds what was added after it was asked", () => {
+    const grid = new Grid<string>(10);
+    grid.add(1, 1, "a");
+    expect(grid.near(5, 5)).toEqual(["a"]);
+    expect(grid.near(5, 5)).toBe(grid.near(6, 6));
+    grid.add(12, 1, "b");
+    expect(grid.near(5, 5)).toEqual(["a", "b"]);
+    expect(grid.near(35, 5)).toEqual([]);
   });
 });
 

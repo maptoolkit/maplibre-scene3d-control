@@ -258,42 +258,59 @@ export function sidesOf(line: { x: number; y: number }[]): Point[] {
 
 /** One vertex list for all ribbons, see RIBBON_FLOATS; triangles, in the order in which the style draws its layers. */
 export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array {
+  /** By layer: which stretch of which ribbon, and the row it is drawn with. */
   const byLayer = new Map<number, number[]>();
-  for (const { points, looks, reach = 0, whole, facing } of ribbons) {
-    /** How much the line rises per metre at each point, the same for the stretches that meet there. */
-    const rises = points.map((_, i) => {
+  /** How much the line rises per metre at each point, the same for the stretches that meet there. */
+  const rises = ribbons.map(({ points, facing }) =>
+    points.map((_, i) => {
       const [a, b] = [points[Math.max(0, i - 1)], points[Math.min(points.length - 1, i + 1)]];
       return facing ? (b.base + b.offset - a.base - a.offset) / (b.at - a.at || 1) : 0;
-    });
+    }),
+  );
+  let stretches = 0;
+  ribbons.forEach(({ points, looks }, r) => {
     for (let i = 1; i < points.length; i++) {
       const look = looks[i - 1];
       if (!look) continue;
       for (const line of lines.linesOf(look)) {
         const order = lines.orderOf(line);
-        let out = byLayer.get(order);
-        if (!out) byLayer.set(order, (out = []));
-        const [a, b] = [i - 1, i];
-        for (const [j, s] of [
-          [a, -1],
-          [a, 1],
-          [b, 1],
-          [a, -1],
-          [b, 1],
-          [b, -1],
-        ] as const) {
-          const p = points[j];
-          out.push(p.x, p.y, p.base, p.offset, p.side[0], p.side[1], p.at, s, line, facing ? -1 : reach, rises[j], whole ? 1 : 0);
-        }
+        let found = byLayer.get(order);
+        if (!found) byLayer.set(order, (found = []));
+        found.push(r, i, line);
+        stretches++;
       }
     }
-  }
-  const sorted = [...byLayer].sort(([a], [b]) => a - b).map(([, vertices]) => vertices);
-  const out = new Float32Array(sorted.reduce((sum, v) => sum + v.length, 0));
+  });
+  const out = new Float32Array(stretches * 6 * RIBBON_FLOATS);
   let n = 0;
-  for (const vertices of sorted) {
-    out.set(vertices, n);
-    n += vertices.length;
-  }
+  for (const [, found] of [...byLayer].sort(([a], [b]) => a - b))
+    for (let k = 0; k < found.length; k += 3) {
+      const [r, i, line] = [found[k], found[k + 1], found[k + 2]];
+      const { points, reach = 0, whole, facing } = ribbons[r];
+      const [a, b] = [i - 1, i];
+      for (const [j, s] of [
+        [a, -1],
+        [a, 1],
+        [b, 1],
+        [a, -1],
+        [b, 1],
+        [b, -1],
+      ] as const) {
+        const p = points[j];
+        out[n++] = p.x;
+        out[n++] = p.y;
+        out[n++] = p.base;
+        out[n++] = p.offset;
+        out[n++] = p.side[0];
+        out[n++] = p.side[1];
+        out[n++] = p.at;
+        out[n++] = s;
+        out[n++] = line;
+        out[n++] = facing ? -1 : reach;
+        out[n++] = rises[r][j];
+        out[n++] = whole ? 1 : 0;
+      }
+    }
   return out;
 }
 

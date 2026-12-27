@@ -1,3 +1,4 @@
+import { finish, type Steps } from "../mesh";
 import { approaches } from "./approaches";
 import { shapeRuns } from "./structures";
 import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type BridgeStructure, type Ground, type Point, type Road } from "./types";
@@ -127,26 +128,34 @@ const lengthOf = (points: Point[]) => points.reduce((sum, p, i) => (i ? sum + di
 /** Finds things by place: `near` gives everything added within one cell around a point. */
 export class Grid<T> {
   private readonly cells = new Map<number, T[]>();
+  /** What `near` found around a cell, until something is added: the same cell is asked many times over. */
+  private readonly found = new Map<number, T[]>();
   constructor(private readonly size: number) {}
   add(x: number, y: number, item: T) {
     const key = this.key(Math.floor(x / this.size), Math.floor(y / this.size));
     const cell = this.cells.get(key);
     if (cell) cell.push(item);
     else this.cells.set(key, [item]);
+    if (this.found.size) this.found.clear();
   }
   /** One number per cell: a string per lookup would cost more than all the rest. */
   private key(cx: number, cy: number) {
     return cx * 0x4000000 + cy;
   }
-  near(x: number, y: number): T[] {
+  /** Not to be changed by the caller. */
+  near(x: number, y: number): readonly T[] {
     const cx = Math.floor(x / this.size);
     const cy = Math.floor(y / this.size);
-    const found: T[] = [];
+    const key = this.key(cx, cy);
+    let found = this.found.get(key);
+    if (found) return found;
+    found = [];
     for (let i = cx - 1; i <= cx + 1; i++)
       for (let j = cy - 1; j <= cy + 1; j++) {
         const cell = this.cells.get(this.key(i, j));
         if (cell) for (const item of cell) found.push(item);
       }
+    this.found.set(key, found);
     return found;
   }
 }
@@ -229,7 +238,12 @@ export function tightOver(at: number[], min: number[]): number[] {
  * changes, and ramps join it. Only an end no other piece shares is an abutment and stands on the ground; the heights
  * in between follow from the abutments, like a bar held at its ends, so a pier never pulls the deck down to it.
  */
-export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recall = () => undefined, ways: Road[] = []): Bridge[] {
+export function buildBridges(...input: Parameters<typeof bridgeSteps>): Bridge[] {
+  return finish(bridgeSteps(...input));
+}
+
+/** {@link buildBridges} in steps. */
+export function* bridgeSteps(input: BridgePiece[], ground: Ground, recall: Recall = () => undefined, ways: Road[] = []): Steps<Bridge[]> {
   const pieces = splitAtJunctions(input.filter((p) => p.points.length > 1 && lengthOf(p.points) > 0.5));
 
   // Nodes: the ends, those within SNAP_M as one.
@@ -305,7 +319,9 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   });
 
   const live = edges.filter((e): e is Edge => !!e);
+  yield;
   const approach = extend(live, nodes, ways, ground);
+  yield;
   const lengths = live.map((e) => lengthOf(e.points));
   const links = nodes.map((): Link[] => []);
   live.forEach((e, i) => {
@@ -371,6 +387,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
       assumed: false,
     };
   });
+  yield;
   const ends = live.map((e) => e.nodes);
   /** Ends on the ground or on the deck of a landmark: they stay. */
   const isHeld = (n: number) => (links[n].length === 1 && !nodes[n].open) || nodes[n].meets !== undefined;
@@ -392,7 +409,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   const apart = partings(ends, links, bridges);
   const raise = new Map<number, number>();
   for (let round = 0; ; round++) {
-    const { needs, late } = shapeDecks(bridges, ends, heights, floors, overWays, clearances, apart);
+    const { needs, late } = yield* shapeDecks(bridges, ends, heights, floors, overWays, clearances, apart);
     // A junction close to a crossing has to be high enough itself, or the bridge could not get up there in time.
     let raised = late;
     for (const [n, need] of needs) {
@@ -435,7 +452,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
       });
       ({ heights, settled } = solveHeights(links, given, least));
       heights = raiseAround(links, heights, raise, (n) => given[n] !== undefined);
-      shapeDecks(bridges, ends, heights, floors, overWays, clearances, apart);
+      yield* shapeDecks(bridges, ends, heights, floors, overWays, clearances, apart);
     }
     shareDecks(bridges, roadDecks(bridges));
   }
@@ -444,7 +461,9 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     // It keeps the clearance, or passes over another bridge that does.
     bridge.assumed = !!least && bridge.stations.every((s, k) => s.base - least[k] < STACK_M + 1 && s.base - s.ground < height + STACK_M + 1);
   });
+  yield;
   lowerDecks(bridges, ends);
+  yield;
   bridges.forEach(shapeRuns);
   bridges.forEach(emerge);
   return bridges;
@@ -722,7 +741,7 @@ type Floors = Map<Bridge, number[]>;
  * `needs` are the heights that crossings near the ends ask of the nodes there, `late` whether `floors` have risen, which
  * only the next round can heed.
  */
-function shapeDecks(
+function* shapeDecks(
   bridges: Bridge[],
   ends: [number, number][],
   heights: number[],
@@ -730,14 +749,12 @@ function shapeDecks(
   overWays: Set<Bridge>,
   clearances: Clearance[],
   apart: Apart,
-): { needs: Map<number, number>; late: boolean } {
+): Steps<{ needs: Map<number, number>; late: boolean }> {
   let late = false;
   const needs = new Map<number, number>();
   // What others adapt to comes first: lower bridges, then through roads before ramps, long ones before short ones.
-  const top = (b: Bridge) => Math.max(...b.stations.map((s) => s.layer));
-  const order = bridges
-    .map((_, i) => i)
-    .sort((i, j) => top(bridges[i]) - top(bridges[j]) || +bridges[i].ramp - +bridges[j].ramp || bridges[j].length - bridges[i].length);
+  const top = bridges.map((b) => Math.max(...b.stations.map((s) => s.layer)));
+  const order = bridges.map((_, i) => i).sort((i, j) => top[i] - top[j] || +bridges[i].ramp - +bridges[j].ramp || bridges[j].length - bridges[i].length);
   const size = 24;
   const done = new Grid<{ bridge: Bridge; i: number; ends: [number, number] }>(size);
   /** Whether `other` starts or ends where `s` is: at the same junction or side by side. */
@@ -876,6 +893,7 @@ function shapeDecks(
       }
     }
     for (let i = 1; i <= last; i++) done.add((stations[i - 1].x + stations[i].x) / 2, (stations[i - 1].y + stations[i].y) / 2, { bridge, i, ends: nodes });
+    yield;
   }
   return { needs, late };
 }

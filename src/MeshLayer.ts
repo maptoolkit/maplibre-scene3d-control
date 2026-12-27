@@ -1,7 +1,7 @@
 import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import type { Ground, Point } from "./bridges/types";
-import { VERTEX_FLOATS } from "./mesh";
+import { VERTEX_FLOATS, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
 import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
 
@@ -9,6 +9,8 @@ import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLi
 const REBUILD_MS = 250;
 /** A slow device waits this many times as long as the last rebuild took, so that the map stays usable while tiles load. */
 const REBUILD_PAUSE = 4;
+/** A rebuild in steps goes on for this long (ms) at a time, then the map gets its turn: less while it moves, for the frames in between. */
+const SLICE_MS = { moving: 12, still: 32 };
 
 /** The parts of a mesh in the order of their index in the vertices, with their colours. */
 export interface MeshStyle<Part extends string> {
@@ -52,6 +54,8 @@ export interface Scope {
   fromMercator: (p: Point) => Point;
   /** See `cutter`. */
   cut?: Cutter;
+  /** What this build has read from the tiles: the same all along, also when it takes its time. */
+  read?: Reads;
 }
 
 /** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
@@ -99,6 +103,21 @@ function elevation(map: MaplibreMap, at: LngLat): number | undefined {
   const terrain = map.terrain as unknown as { getDrawnElevationForLngLat?: (at: LngLat) => number | undefined };
   return terrain.getDrawnElevationForLngLat ? terrain.getDrawnElevationForLngLat(at) : 0;
 }
+
+/**
+ * What was read from the tiles of a map since it last drew or got data: the layers ask for much of the same, each of
+ * them every time something has changed, and the tiles change in between only then.
+ */
+interface Reads {
+  queries: Map<string, TileFeature[]>;
+  /** The origin the cut lines are around. */
+  origin: string;
+  /** By what a layer reads: the lines of a feature inside its tile. */
+  cuts: Map<string, { cutter?: Cutter; pieces: WeakMap<TileFeature, Piece[]> }>;
+}
+const reads = new WeakMap<MaplibreMap, Reads>();
+/** The filters MapLibre has checked already. */
+const checked = new Set<string>();
 
 /** Any CSS colour as sRGB 0–1; the browser parses it. */
 function parseColor(css: string, fallback: string): [number, number, number] {
@@ -187,19 +206,22 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   protected otherSources(): string[] {
     return [];
   }
-  /** Whether the last build was for a map without terrain. */
+  /** Whether the last build was for a map without terrain, and the one that is drawn. */
   private flat = false;
+  private drawnFlat = false;
   /** How far (m) from the ends of a line the build looks for others. */
   protected readonly reach: number = 0;
   /** The lines to build from. */
   protected abstract pieces(scope: Scope): P[];
   /** What tells a piece from another one in the same place. */
   protected abstract keyOf(piece: P): string;
-  protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array;
+  protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array | Steps<Float32Array>;
   /** After a build, and also when there was nothing to build: other tiles may have loaded. */
   protected settle?(scope: Scope, built: boolean): void;
   /** By how much (m) each of the mesh's widths is larger at a zoom than it was built. */
   protected wider?(zoom: number, latitude: number, globalState: Record<string, unknown>): Float32Array;
+  /** The mesh of the last build is on the map now. */
+  protected drawn?(): void;
   /** Another terrain: what was remembered of the old one no longer holds. */
   protected abstract forget(): void;
 
@@ -240,6 +262,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const { parts, defaults, colors } = this.style;
     this.colors = new Float32Array(parts.flatMap((part) => parseColor(colors?.[part] ?? defaults[part], defaults[part])));
     map.on("sourcedata", this.onSourceData);
+    map.on("data", this.onChange);
+    map.on("render", this.onChange);
+    map.on("move", this.onChange);
     map.on("terrain", this.schedule);
     map.on("moveend", this.schedule);
     map.on("idle", this.schedule);
@@ -248,8 +273,13 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
 
   onRemove(map: MaplibreMap) {
     clearTimeout(this.timer);
-    this.timer = undefined;
+    clearTimeout(this.next);
+    this.timer = this.work = undefined;
+    this.stale = false;
     map.off("sourcedata", this.onSourceData);
+    map.off("data", this.onChange);
+    map.off("render", this.onChange);
+    map.off("move", this.onChange);
     map.off("terrain", this.schedule);
     map.off("moveend", this.schedule);
     map.off("idle", this.schedule);
@@ -269,7 +299,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
     const { map, gl, program } = this;
     const terrain = map?.getTerrain();
-    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.flat) return;
+    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.drawnFlat) return;
     const matrix = this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
     const exaggeration = terrain?.exaggeration ?? 1;
     const ribbons = () =>
@@ -329,6 +359,16 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     return out;
   }
 
+  private onChange = () => {
+    if (this.map) reads.delete(this.map);
+  };
+
+  private readsOf(map: MaplibreMap): Reads {
+    let read = reads.get(map);
+    if (!read) reads.set(map, (read = { queries: new Map(), origin: "", cuts: new Map() }));
+    return read;
+  }
+
   private onSourceData = (e: MapSourceDataEvent) => {
     if ([this.tiles.source, ...this.otherSources()].includes(e.sourceId) || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
   };
@@ -339,20 +379,51 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private asked: { at: LngLat; height: number }[] = [];
   private remembered = false;
 
+  /** The rebuild under way, when it goes on, and whether something has changed since it began. */
+  private work?: Steps<void>;
+  private next?: ReturnType<typeof setTimeout>;
+  private stale = false;
+
   private schedule = () => {
     this.timer ??= setTimeout(
       () => {
         this.timer = undefined;
-        const start = performance.now();
-        this.rebuild();
-        this.took = performance.now() - start;
+        if (this.work) {
+          this.stale = true;
+          return;
+        }
+        this.took = 0;
+        this.advance((this.work = this.rebuild()));
       },
       Math.max(REBUILD_MS, this.took * REBUILD_PAUSE),
     );
   };
 
+  /** Some steps of a rebuild, and the rest later. */
+  private advance(work: Steps<void>) {
+    if (work !== this.work) return;
+    const start = performance.now();
+    const slice = this.map?.isMoving() ? SLICE_MS.moving : SLICE_MS.still;
+    let more = false;
+    try {
+      do more = !work.next().done;
+      while (more && performance.now() - start < slice);
+    } catch (error) {
+      more = false;
+      throw error;
+    } finally {
+      this.took += performance.now() - start;
+      if (!more) this.work = undefined;
+    }
+    if (more) this.next = setTimeout(() => this.advance(work));
+    else if (this.stale) {
+      this.stale = false;
+      this.schedule();
+    }
+  }
+
   /** Build from the tiles loaded now; nothing to do when neither they nor the terrain changed. */
-  private rebuild() {
+  private *rebuild(): Steps<void> {
     const { map, gl } = this;
     const terrain = map?.getTerrain();
     const flat = !terrain;
@@ -365,15 +436,17 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const loaded = map.areTilesLoaded();
     const scope: Scope = {
       map,
+      read: this.readsOf(map),
       loaded,
       flat,
       toMercator,
       fromMercator,
       toLngLat: (p) => new MercatorCoordinate(...toMercator(p)).toLngLat(),
-      toLocal: ([lng, lat]) => {
-        const c = MercatorCoordinate.fromLngLat(new LngLat(lng, lat));
-        return fromMercator([c.x, c.y]);
-      },
+      // As MercatorCoordinate.fromLngLat, without an object per point.
+      toLocal: ([lng, lat]) => [
+        ((180 + lng) / 360 - origin.x) / scale,
+        (origin.y - (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360) / scale,
+      ],
     };
     const pieces = this.pieces(scope);
     // The key is in mercator, the origin moves with the map.
@@ -406,10 +479,17 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     if (source !== this.terrain) this.forget();
     this.terrain = source;
     this.lines = lines;
-    const mesh = this.build(pieces, ground, scope);
+    const built = this.build(pieces, ground, scope);
+    const mesh = built instanceof Float32Array ? built : yield* built;
+    yield;
     this.settle?.(scope, true);
-    if (lines) this.ribbonRenderer!.set(buildRibbons(this.ribbons, lines), lines);
+    yield;
+    const ribbons = lines && buildRibbons(this.ribbons, lines);
+    yield;
+    if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
     this.origin = origin;
+    this.drawnFlat = flat;
+    this.drawn?.();
     this.count = mesh.length / VERTEX_FLOATS;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
@@ -418,17 +498,25 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   protected query(
-    { map }: Scope,
+    { map, read }: Scope,
     filter: FilterSpecification,
     sourceLayer = this.tiles.sourceLayer,
     anyZoom = false,
     source = this.tiles.source,
   ): TileFeature[] {
     if (!map.getSource(source)) return [];
-    return map.querySourceFeatures(source, {
-      sourceLayer,
-      filter: (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification,
-    });
+    const whole = (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification;
+    const { queries } = read ?? this.readsOf(map);
+    const text = JSON.stringify(whole);
+    const key = `${source}|${sourceLayer}|${text}`;
+    let found = queries.get(key);
+    if (!found) {
+      found = map.querySourceFeatures(source, { sourceLayer, filter: whole, validate: !checked.has(text) });
+      if (checked.size > 200) checked.clear();
+      checked.add(text);
+      queries.set(key, found);
+    }
+    return found;
   }
 
   /** What the style's layers may ask of a feature. */
@@ -473,7 +561,26 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   protected cutter(scope: Scope): Cutter {
     return (scope.cut ??= this.newCutter(scope));
   }
+  /** One for all layers that read the same tiles the same way, and every feature only once. */
   private newCutter(scope: Scope): Cutter {
+    const read = scope.read ?? this.readsOf(scope.map);
+    const origin = scope.toMercator([0, 0]).join();
+    if (read.origin !== origin) read.cuts.clear();
+    read.origin = origin;
+    const { source, sourceLayer, tileZoom } = this.tiles;
+    const key = [this.reach, source, sourceLayer, tileZoom].join("|");
+    let shared = read.cuts.get(key);
+    if (!shared) read.cuts.set(key, (shared = { pieces: new WeakMap() }));
+    const cut = (shared.cutter ??= this.cutterOf(scope));
+    const known = shared.pieces;
+    return (feature, wanted) => {
+      if (wanted) return cut(feature, wanted);
+      let pieces = known.get(feature);
+      if (!pieces) known.set(feature, (pieces = cut(feature)));
+      return pieces;
+    };
+  }
+  private cutterOf(scope: Scope): Cutter {
     const { toLocal, fromMercator } = scope;
     const loaded = new Set(this.query(scope, ["literal", true] as never).map(({ tile }) => (tile ? `${tile.z}/${tile.x}/${tile.y}` : "")));
     /** The tiles that have a loaded one inside. */
@@ -486,47 +593,49 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       for (let d = 0; z - d >= 0; d++) if (loaded.has(`${z - d}/${x >> d}/${y >> d}`)) return true;
       return within.has(`${z}/${x}/${y}`);
     };
-    return ({ geometry, tile }, wanted = () => true) => {
-      const pieces: Piece[] = [];
-      let box: [number, number, number, number] | undefined;
-      if (tile) {
+    const SIDES = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    /** What all features of a tile share: whether a coarser one covers it, its box, and on which sides nothing has loaded. */
+    const tiles = new Map<string, { covered: boolean; box: [number, number, number, number]; gone: boolean[] }>();
+    const tileOf = (tile: { z: number; x: number; y: number }) => {
+      const key = `${tile.z}/${tile.x}/${tile.y}`;
+      let known = tiles.get(key);
+      if (!known) {
         // A coarser tile still there while its children load: the coarser one alone, or the bridge would double.
         let covered = false;
         for (let d = 1; d <= tile.z; d++) covered ||= loaded.has(`${tile.z - d}/${tile.x >> d}/${tile.y >> d}`);
-        if (covered) return pieces;
         const size = 1 / 2 ** tile.z;
         const [x0, y1] = fromMercator([tile.x * size, tile.y * size]);
         const [x1, y0] = fromMercator([(tile.x + 1) * size, (tile.y + 1) * size]);
-        box = [x0, y0, x1, y1];
+        const gone = SIDES.map(([dx, dy]) => !isLoaded(tile.z, tile.x + dx, tile.y + dy));
+        tiles.set(key, (known = { covered, box: [x0, y0, x1, y1], gone }));
       }
-      for (const points of linesOf(geometry).map((line) => line.map(toLocal))) {
-        if (!wanted(points)) continue;
-        if (!box || !tile) {
+      return known;
+    };
+    return ({ geometry, tile }, wanted) => {
+      const pieces: Piece[] = [];
+      const known = tile && tileOf(tile);
+      if (known?.covered) return pieces;
+      for (const line of linesOf(geometry)) {
+        const points = line.map(toLocal);
+        if (wanted && !wanted(points)) continue;
+        if (!known) {
           pieces.push({ points });
           continue;
         }
+        const { box, gone } = known;
         const [x0, y0, x1, y1] = box;
         const open = (p: Point) => {
-          const gaps = [p[0] - x0, x1 - p[0], y1 - p[1], p[1] - y0].map(Math.abs);
-          const side = gaps.indexOf(Math.min(...gaps));
-          const [dx, dy] = [
-            [-1, 0],
-            [1, 0],
-            [0, -1],
-            [0, 1],
-          ][side];
-          return !isLoaded(tile.z, tile.x + dx, tile.y + dy);
+          const gaps = [Math.abs(p[0] - x0), Math.abs(x1 - p[0]), Math.abs(y1 - p[1]), Math.abs(p[1] - y0)];
+          return gone[gaps.indexOf(Math.min(...gaps))];
         };
         /** The sides on which the next tile is within reach and has not loaded. */
         const missing = ([x, y]: Point) =>
-          [
-            [x - x0, -1, 0],
-            [x1 - x, 1, 0],
-            [y1 - y, 0, -1],
-            [y - y0, 0, 1],
-          ]
-            .map(([gap, dx, dy]) => +(gap < this.reach && !isLoaded(tile.z, tile.x + dx, tile.y + dy)))
-            .join("");
+          `${+(x - x0 < this.reach && gone[0])}${+(x1 - x < this.reach && gone[1])}${+(y1 - y < this.reach && gone[2])}${+(y - y0 < this.reach && gone[3])}`;
         for (const { points: part, cut } of clipLine(points, box)) {
           const ends = [part[0], part[part.length - 1]];
           pieces.push({ points: part, open: [cut[0] && open(ends[0]), cut[1] && open(ends[1])], missing: ends.map(missing).join("") });

@@ -66,10 +66,10 @@ interface Stretch {
 }
 
 /** Where on a bridge which lines run along it. Equal lines one behind the other are one. */
-function stretches(bridge: Bridge, segments: Grid<{ a: Point; b: Point; line: LabelLine; key: string }>): Stretch[] {
+function stretches(bridge: Bridge, segments: Grid<{ a: Point; b: Point; line: LabelLine; key: number }>): Stretch[] {
   const { stations } = bridge;
   const type = typeOf(bridge.kind);
-  const open = new Map<string, Stretch>();
+  const open = new Map<number, Stretch>();
   const out: Stretch[] = [];
   for (let i = 1; i < stations.length; i++) {
     const [s, e] = [stations[i - 1], stations[i]];
@@ -83,7 +83,7 @@ function stretches(bridge: Bridge, segments: Grid<{ a: Point; b: Point; line: La
       if (own !== undefined && own !== type) continue;
       const cos = ((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / (d * Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
       if (Math.abs(cos) < ALONG || closest(middle, a, b).d > ON_LINE_M) continue;
-      const id = `${cos < 0}${key}`;
+      const id = key * 2 + +(cos < 0);
       const last = open.get(id);
       if (last && last.to >= i - 1) last.to = i;
       else {
@@ -117,9 +117,13 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
   };
   const step = metres(SPACING_PX, DENSEST_ZOOM);
 
-  const segments = new Grid<{ a: Point; b: Point; line: LabelLine; key: string }>(24);
+  const segments = new Grid<{ a: Point; b: Point; line: LabelLine; key: number }>(24);
+  /** Equal lines have the same number. */
+  const keys = new Map<string, number>();
   for (const line of lines) {
-    const key = line.sourceLayer + JSON.stringify(line.properties);
+    const text = line.sourceLayer + JSON.stringify(line.properties);
+    const key = keys.get(text) ?? keys.size;
+    keys.set(text, key);
     for (let i = 1; i < line.points.length; i++) {
       const [a, b] = [line.points[i - 1], line.points[i]];
       const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 24));
