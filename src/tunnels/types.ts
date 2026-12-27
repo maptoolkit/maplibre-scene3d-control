@@ -30,9 +30,12 @@ export const widthOf = ({ kind, ramp }: { kind: TunnelKind; ramp: boolean }): nu
   return (ramp && profile.ramp?.width) || profile.width;
 };
 
-/** The tunnels of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. */
+/**
+ * The tunnels of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. The
+ * passage through the tower of a landmark (`landmark` = 1) is none.
+ */
 export const tunnelFilter = (kinds: readonly TunnelKind[], tileZoom: number) =>
-  ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "crossing"], "tunnel"], ofKinds(kinds)] as unknown as FilterSpecification;
+  ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "crossing"], "tunnel"], ["!=", ["get", "landmark"], 1], ofKinds(kinds)] as unknown as FilterSpecification;
 
 /** `tunnels_3d.colors`: CSS colours. */
 export const TUNNEL_COLORS: Record<TunnelPart, string> = {

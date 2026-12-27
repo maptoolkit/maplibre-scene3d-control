@@ -1,5 +1,5 @@
 import type { GeoJSONSource, LineLayerSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
-import { closest, Grid, type Bridge } from "./bridges/network";
+import { closest, Grid, type Bridge, type Station } from "./bridges/network";
 import type { Point } from "./bridges/types";
 import { isRouteLayer, type StyleLines } from "./styleLines";
 
@@ -37,7 +37,7 @@ export function overhangs(bridges: Bridge[], exaggeration: number): Point[][] {
       if (!abutment[end] || !approach[end]) return [];
       const on = stations.filter(({ at }) => (end ? length - at : at) <= approach[end] + 0.5);
       if (end) on.reverse(); // from the abutment on
-      const gaps = on.map(({ base, camber, ground }) => (base - ground) * exaggeration + camber);
+      const gaps = on.map((s) => gapOf(s, exaggeration));
       if (on.length < 2 || !gaps.some((gap) => gap > APART_M)) return [];
       const first = gaps.findIndex((gap) => gap > JOINT_M);
       const points = on.slice(first).map(({ x, y }): Point => [x, y]);
@@ -49,6 +49,27 @@ export function overhangs(bridges: Bridge[], exaggeration: number): Point[][] {
       return points.length > 1 ? [points] : [];
     }),
   );
+}
+
+/** How far (m) a deck is above the ground. */
+const gapOf = ({ base, camber, ground }: Station, exaggeration: number) => (base - ground) * exaggeration + camber;
+
+/** The stretches of a way on a landmark, and of its way down to the ground, that are above the ground. */
+export function above(stations: Station[], exaggeration: number): Point[][] {
+  const out: Point[][] = [];
+  let run: Point[] | undefined;
+  stations.forEach((b, i) => {
+    if (!i) return;
+    const a = stations[i - 1];
+    const [from, to] = [gapOf(a, exaggeration) - JOINT_M, gapOf(b, exaggeration) - JOINT_M];
+    const at = (t: number): Point => [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t];
+    if (from <= 0 && to <= 0) return void (run = undefined);
+    const t = from / (from - to);
+    if (!run) out.push((run = [from > 0 ? [a.x, a.y] : at(t)]));
+    run.push(to > 0 ? [b.x, b.y] : at(t));
+    if (to <= 0) run = undefined;
+  });
+  return out;
 }
 
 /** Finds the stretches of lines that run along one of `spans`. */
@@ -150,6 +171,11 @@ export class GroundLines {
     private readonly styleLayers: () => LineLayerSpecification[],
     private readonly lines: () => StyleLines,
   ) {}
+
+  /** Whether it is about this source layer. */
+  reads(source: string, sourceLayer: string) {
+    return source === this.source && sourceLayer === this.sourceLayer;
+  }
 
   private get id() {
     return `${this.prefix}ground_lines`;

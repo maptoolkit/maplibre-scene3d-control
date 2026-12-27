@@ -1,8 +1,8 @@
 import type { FilterSpecification } from "maplibre-gl";
 import { WIDTHS_MAX, type Scope, type TileOptions } from "../MeshLayer";
 import { overhangs } from "../groundLines";
-import { RoadLayer, type Takeover } from "../RoadLayer";
-import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
+import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
+import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { looksAlong, type Look } from "../styleLines";
 import { BRIDGE_PARTS, type Spread } from "./frames";
 import { buildMesh, deckRibbon } from "./mesh";
@@ -24,19 +24,16 @@ import {
   type Point,
 } from "./types";
 
-/** Names and shields that go along a line. */
-const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
 /** How many stretches between towers the layer keeps in mind. */
 const KNOWN_MAX = 200;
-export interface BridgeLayerOptions extends TileOptions {
+export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
   far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: Partial<Record<BridgePart, string>>;
-  /** Source layer of the roads' names; with `onLabels` the symbols for the decks are worked out on every build. */
-  labelLayer?: string;
-  onLabels?: (labels: DeckLabels) => void;
+  /** The landmarks: a bridge that has a model gets no generic one. */
+  landmarks?: LandmarkOptions;
   /** Gets the ways on the ground that decks take over beyond their bridges. */
   takeover?: Takeover;
 }
@@ -46,6 +43,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   constructor(private readonly options: BridgeLayerOptions) {
     super(options.id, { ...options, tileZoom: farZoom(options.tileZoom) }, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
     this.takeover = options.takeover;
+    this.landmarks = options.landmarks;
   }
   protected readonly takeover?: Takeover;
 
@@ -55,8 +53,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   private widths: { look: Look; half: number }[] = [];
   private widened = { key: "", by: new Float32Array(WIDTHS_MAX) };
 
-  protected keyOf({ kind, structure }: BridgePiece) {
-    return `${kind}${structure ?? ""}${this.step}`;
+  protected keyOf({ kind, structure, properties }: BridgePiece) {
+    return `${kind}${structure ?? ""}${this.step}${properties?.landmark === 1 ? this.shownKey : ""}`;
   }
 
   /** As wide as the style draws the road at every zoom. */
@@ -100,11 +98,16 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     };
   }
 
-  protected build(pieces: BridgePiece[], ground: Ground, scope: Scope): Float32Array {
-    const ways = this.ways(scope);
+  /** The ways on landmarks, also those that are no bridges in the tiles. */
+  private flagged: BridgePiece[] = [];
+
+  protected build(all: BridgePiece[], ground: Ground, scope: Scope): Float32Array {
+    const { ways: lifted, rest } = this.lift(this.flagged, ground, scope);
+    const ways = this.ways(scope, lifted.length ? rest : undefined);
+    const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
     const bridges = buildBridges(pieces, ground, this.recall(scope), ways);
     this.remember(scope, bridges);
-    this.label(bridges, pieces, scope);
+    this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
     this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
     // The style's own lines are on all decks, and that of a road is as wide as they are.
     const bare = this.options.models === false;
@@ -130,6 +133,23 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     );
   }
 
+  /** The bridges without what the decks of landmarks carry, and with the heights of the decks where they join them. */
+  private besideLandmarks(all: BridgePiece[], lifted: Bridge[], rest: BridgePiece[], { map }: Scope): BridgePiece[] {
+    const { kinds } = this.options;
+    const exaggeration = map.getTerrain()?.exaggeration ?? 1;
+    const meets = meetings(lifted);
+    const height = (kind: BridgeKind, p: Point) => {
+      const met = meets(kind, p);
+      return met && met.base + met.camber / exaggeration;
+    };
+    return [...all.filter((piece) => !onModel(piece)), ...rest.filter(({ kind, properties }) => properties?.crossing === "bridge" && kinds.includes(kind))].map(
+      (piece) => {
+        const { kind, points } = piece;
+        return { ...piece, meets: [height(kind, points[0]), height(kind, points[points.length - 1])] };
+      },
+    );
+  }
+
   /** The stretches between towers seen so far, in mercator: the towers stay where they are when an end goes out of view. */
   private known: KnownRun[] = [];
 
@@ -141,25 +161,10 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     return towers;
   }
 
-  /** The arrows, names and shields that belong on the decks. */
-  private label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope) {
-    const { labelLayer, onLabels, sourceLayer } = this.options;
-    if (!labelLayer || !onLabels) return;
-    const cut = this.cutter(scope);
-    const lines: LabelLine[] = pieces.map(({ points, properties = {} }) => ({ points, properties, sourceLayer, name: false, symbols: true }));
-    if (bridges.length)
-      for (const feature of this.query(scope, LINES, labelLayer)) {
-        const properties: Record<string, unknown> = feature.properties ?? {};
-        const { name, ref } = properties;
-        for (const { points } of cut(feature)) lines.push({ points, properties, sourceLayer: labelLayer, name: !!name, symbols: !!ref });
-      }
-    const { map, toLngLat } = scope;
-    onLabels(deckLabels(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
-  }
-
   protected pieces(scope: Scope): BridgePiece[] {
     const { kinds, tileZoom } = this.options;
     this.step = Math.round(scope.map.getZoom() * 2) / 2;
+    this.flagged = this.onLandmarks(scope);
     const cut = this.cutter(scope);
     const areaAt = this.structureAreas(scope);
     const collect = (filter: FilterSpecification, wanted?: (points: Point[]) => boolean) =>

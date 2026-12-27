@@ -199,6 +199,7 @@ function splitAtJunctions(pieces: BridgePiece[]): BridgePiece[] {
       ...piece,
       points: line,
       open: [i === 0 && !!piece.open?.[0], i === lines.length - 1 && !!piece.open?.[1]] as [boolean, boolean],
+      meets: piece.meets && [i === 0 ? piece.meets[0] : undefined, i === lines.length - 1 ? piece.meets[1] : undefined],
     }));
   });
 }
@@ -232,7 +233,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   const pieces = splitAtJunctions(input.filter((p) => p.points.length > 1 && lengthOf(p.points) > 0.5));
 
   // Nodes: the ends, those within SNAP_M as one.
-  const nodes: { point: Point; family: string; edges: Set<number>; open: boolean }[] = [];
+  const nodes: { point: Point; family: string; edges: Set<number>; open: boolean; meets?: number }[] = [];
   const grid = new Grid<number>(SNAP_M * 2);
   const nodeAt = (p: Point, family: string) => {
     for (const n of grid.near(p[0], p[1])) if (nodes[n].family === family && distance(nodes[n].point, p) < SNAP_M) return n;
@@ -242,13 +243,14 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   };
   const edges: (Edge | null)[] = [];
   const ringEnds = new Set<number>();
-  for (const { points, kind, ramp, layer, structure, open } of pieces) {
+  for (const { points, kind, ramp, layer, structure, open, meets } of pieces) {
     const ends: [number, number] = [nodeAt(points[0], familyOf(kind)), nodeAt(points[points.length - 1], familyOf(kind))];
     if (ends[0] === ends[1] && lengthOf(points) < SNAP_M * 2) continue;
     if (ends[0] === ends[1]) ringEnds.add(ends[0]);
     ends.forEach((n, i) => {
       nodes[n].edges.add(edges.length);
       nodes[n].open ||= !!open?.[i];
+      nodes[n].meets ??= meets?.[i];
     });
     const all = <T>(value: T) => points.slice(1).map(() => value);
     edges.push({ points, layers: all(layer ?? 0), structures: all(structure), kind, ramp: !!ramp, nodes: ends });
@@ -258,7 +260,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   const tips = new Grid<{ p: Point; family?: string }>(SNAP_M);
   for (const { points, family } of ways) for (const p of [points[0], points[points.length - 1]]) tips.add(...p, { p, family });
   nodes.forEach((node, n) => {
-    if (node.edges.size < 2 || node.open || ringEnds.has(n)) return;
+    if (node.edges.size < 2 || node.open || ringEnds.has(n) || node.meets !== undefined) return;
     const away = [...node.edges].map((i) => {
       const { points, nodes } = edges[i]!;
       const [a, b] = nodes[0] === n ? points : [points[points.length - 1], points[points.length - 2]];
@@ -277,7 +279,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
 
   // Two pieces of the same kind that only meet each other are one bridge.
   nodes.forEach((node, n) => {
-    if (node.edges.size !== 2 || ringEnds.has(n)) return;
+    if (node.edges.size !== 2 || ringEnds.has(n) || node.meets !== undefined) return;
     const [i, j] = [...node.edges];
     const a = edges[i]!;
     const b = edges[j]!;
@@ -316,6 +318,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
   for (const e of live) for (const n of e.nodes) kindAt.set(n, e.kind);
   const groundAt = nodes.map((node, n) => (links[n].length ? ground(...node.point) : undefined));
   const given = nodes.map((node, n) => {
+    if (node.meets !== undefined) return node.meets;
     if (links[n].length !== 1) return undefined;
     return node.open || groundAt[n] === undefined ? recall(kindAt.get(n)!, ...node.point) : groundAt[n];
   });
@@ -361,7 +364,7 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
         ...s,
         ground: s.ground ?? known.reduce((best, k) => (Math.abs(k.at - s.at) < Math.abs(best.at - s.at) ? k : best), known[0])?.ground ?? level[edge.nodes[0]],
       })),
-      abutment: edge.nodes.map((n) => links[n].length === 1 && !nodes[n].open) as [boolean, boolean],
+      abutment: edge.nodes.map((n) => links[n].length === 1 && !nodes[n].open && nodes[n].meets === undefined) as [boolean, boolean],
       open: edge.nodes.map((n) => nodes[n].open) as [boolean, boolean],
       approach: approach[i],
       settled: false,
@@ -369,6 +372,8 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     };
   });
   const ends = live.map((e) => e.nodes);
+  /** Ends on the ground or on the deck of a landmark: they stay. */
+  const isHeld = (n: number) => (links[n].length === 1 && !nodes[n].open) || nodes[n].meets !== undefined;
   const floors: Floors = new Map();
   const overWays = crossesWays(bridges, ways);
   const clearances = clearancesOf(
@@ -391,14 +396,14 @@ export function buildBridges(input: BridgePiece[], ground: Ground, recall: Recal
     // A junction close to a crossing has to be high enough itself, or the bridge could not get up there in time.
     let raised = late;
     for (const [n, need] of needs) {
-      const abutment = links[n].length === 1 && !nodes[n].open;
+      const abutment = isHeld(n);
       if (abutment || need <= heights[n] + 0.05) continue;
       if (given[n] !== undefined) given[n] = need;
       raise.set(n, need);
       raised = true;
     }
     if (!raised || round === 10) break;
-    heights = raiseAround(links, heights, raise, (n) => links[n].length === 1 && !nodes[n].open);
+    heights = raiseAround(links, heights, raise, isHeld);
   }
   // Tracks and paths that begin on or beside the deck of a road begin at its height.
   if (bridges.some((b) => sharesDeck(b.kind))) {
@@ -646,13 +651,13 @@ function partings(ends: [number, number][], links: Link[][], bridges: Bridge[]):
 }
 
 /** Takes the bridges on along the ways that continue at their abutments; how far (m) at the start / the end of each. */
-function extend(edges: Edge[], nodes: { point: Point; edges: Set<number>; open: boolean }[], ways: Road[], ground: Ground): [number, number][] {
+function extend(edges: Edge[], nodes: { point: Point; edges: Set<number>; open: boolean; meets?: number }[], ways: Road[], ground: Ground): [number, number][] {
   const uses = new Map<number, number>();
   for (const e of edges) for (const n of e.nodes) uses.set(n, (uses.get(n) ?? 0) + 1);
   const ends = edges.flatMap((e, i) =>
     ([0, 1] as const).flatMap((end) => {
       const n = e.nodes[end];
-      if (uses.get(n) !== 1 || nodes[n].open || e.kind === "steps") return [];
+      if (uses.get(n) !== 1 || nodes[n].open || nodes[n].meets !== undefined || e.kind === "steps") return [];
       const { points, kind } = e;
       return [{ i, end, at: points[end ? points.length - 1 : 0], from: points[end ? points.length - 2 : 1], kind, length: lengthOf(points) }];
     }),

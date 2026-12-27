@@ -168,7 +168,7 @@ Both filters see the zoom of the tile, not of the map. Don't stop `building_extr
 
 ### Bridges (`bridges_3d`)
 
-With terrain on, the map drapes a bridge over the ground like any road. `bridges_3d` draws the bridges of the style's roads and railways as generic 3D bridges that span the terrain instead. They are a fallback for the many bridges without a model of their own and follow no real one; a bridge with `landmark: 1` in the tiles is left to its landmark.
+With terrain on, the map drapes a bridge over the ground like any road. `bridges_3d` draws the bridges of the style's roads and railways as generic 3D bridges that span the terrain instead. They are a fallback for the many bridges without a model of their own and follow no real one; a bridge that has a model among the landmarks gets the style's road on the model instead ([Roads on landmarks](#roads-on-landmarks)).
 
 ```js
 bridges_3d: {
@@ -192,6 +192,23 @@ bridges_3d: {
 - **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only). So do fills of the bridges' outlines (`type: "bridge"`), which would stay behind on the ground.
 - The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck at the clearance it would need, until the map has shown them once: a high bridge over a wide strait looks lower from there than it is.
 - **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
+
+### Roads on landmarks
+
+A famous bridge can have a model of its own among the landmarks of the buildings tiles. The model has no carriageway: the control draws the style's own lines (roads, tracks, paths, routes) on its deck, in the style's colours, and builds no generic bridge there. It needs no entry in the scene: it does this whenever the scene draws landmarks (`landmarks_3d` or `building_3d`), with and without terrain, as the models are there without it too.
+
+It reads two things from the source of the roads (`source` of `bridges_3d`, default `mtk`):
+
+- `landmark: 1` on the features of `road` that lie on such a bridge,
+- the source layer `landmark_deck`: one feature per deck with `id`, `anchor_lng` / `anchor_lat` (where the model stands), `width` (m), `carries` (`road`, `track`, `path`, separated by commas) and `line`, the middle line as `lng,lat,height;…` with heights (m) above the terrain at the anchor.
+
+Both only add to the tiles. A map without this control, and this control with tiles that have neither, draw the roads as before.
+
+- A road is lifted only where it runs along a deck. Beyond the end it goes on as a generic bridge that meets the deck's height, or comes down to the ground.
+- Of decks over each other, a road takes the one that carries its kind; where several do, the OSM `layer` decides.
+- The models are in tiles from zoom 15 on. In the distance the map uses coarser ones, there the bridge stays generic.
+- Names and shields move onto the deck with terrain only, under the same conditions as on bridges.
+- MapLibre drops source layers that no style layer reads from the tiles it cuts for map zooms from 17 on. The control therefore adds an invisible layer (`scene3d-landmark_deck`). Add the control before the map has loaded: tiles cut earlier have no decks, and their bridges stay generic until they load again.
 
 ### Tunnels (`tunnels_3d`)
 

@@ -168,8 +168,8 @@ const FAR_KINDS: readonly BridgeKind[] = ["motorway", "railway", "trunk", "prima
 export const farZoom = (tileZoom: number) => tileZoom - 1;
 
 /**
- * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones from {@link farZoom} on; the layer builds them and the style's lines leave them out. A
- * bridge under a landmark (`landmark` = 1, as on the labels) is left to the landmark.
+ * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones from {@link farZoom} on; the layer builds them and the style's lines leave them out.
+ * Also those on the deck of a landmark (`landmark` = 1, as on the labels): the layer builds none there while the landmark shows.
  */
 export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far: boolean): FilterSpecification {
   const long = far ? kinds.filter((k) => FAR_KINDS.includes(k)) : [];
@@ -178,7 +178,6 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far
     "all",
     long.length ? ["any", from, ["all", [">=", ["zoom"], farZoom(tileZoom)], ofKinds(long)]] : from,
     ["==", ["get", "crossing"], "bridge"],
-    ["!=", ["get", "landmark"], 1],
     ofKinds(kinds),
   ] as unknown as FilterSpecification;
 }
@@ -220,6 +219,8 @@ export interface BridgePiece {
   /** What the tiles say of the road, and the zoom of the tile. */
   properties?: Record<string, unknown>;
   tileZoom?: number;
+  /** The height of the deck of a landmark that the start / the end joins. */
+  meets?: [start: number | undefined, end: number | undefined];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
