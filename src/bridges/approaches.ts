@@ -42,6 +42,8 @@ export interface FreeEnd {
   kind: BridgeKind;
   /** Of the bridge. */
   length: number;
+  /** How far (m) it goes on at least, if there is room: it has to come down from its end. */
+  room?: number;
 }
 
 const unit = (a: Point, b: Point): Point => {
@@ -223,7 +225,9 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
   });
   const walks = ends.map(walk);
   const tops = walks.map(({ line }, i) => bankTop(line, ground, familyOf(ends[i].kind) === "path" ? PATH_CLIFF : CLIFF));
-  const lengths = walks.map(({ free }, i) => Math.min(free, LONGEST, Math.max(SHORTEST, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))));
+  const lengths = walks.map(({ free }, i) =>
+    Math.min(free, LONGEST, Math.max(SHORTEST, ends[i].room ?? 0, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))),
+  );
   return walks.map(({ line }, i) => {
     const level = lengths[i] < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
     const length = Math.max(level, ...besides[i].map((j) => tops[j]));

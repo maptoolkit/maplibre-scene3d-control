@@ -44,6 +44,8 @@ export interface Scope {
   map: MaplibreMap;
   /** Whether all tiles in view have loaded. */
   loaded: boolean;
+  /** Whether the map has no terrain. */
+  flat: boolean;
   toLocal: (lngLat: number[]) => Point;
   toLngLat: (p: Point) => LngLat;
   toMercator: (p: Point) => Point;
@@ -148,7 +150,7 @@ export function clipLine(line: Point[], [x0, y0, x1, y1]: [number, number, numbe
 
 /**
  * Draws a mesh made from the lines of a vector source over the map's terrain. It reads the tiles MapLibre has loaded for
- * the style anyway and loads nothing itself. Without terrain it draws nothing.
+ * the style anyway and loads nothing itself. Without terrain it draws nothing, unless {@link MeshLayer.onFlat}.
  */
 export abstract class MeshLayer<Part extends string, P extends Piece> implements CustomLayerInterface {
   readonly type = "custom" as const;
@@ -179,6 +181,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     private readonly style: MeshStyle<Part>,
   ) {}
 
+  /** Whether it is there on a map without terrain as well. */
+  protected readonly onFlat: boolean = false;
+  /** Other sources whose tiles it reads. */
+  protected otherSources(): string[] {
+    return [];
+  }
+  /** Whether the last build was for a map without terrain. */
+  private flat = false;
   /** How far (m) from the ends of a line the build looks for others. */
   protected readonly reach: number = 0;
   /** The lines to build from. */
@@ -259,9 +269,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
     const { map, gl, program } = this;
     const terrain = map?.getTerrain();
-    if (!map || !gl || !program || !terrain) return;
+    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.flat) return;
     const matrix = this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
-    const exaggeration = terrain.exaggeration ?? 1;
+    const exaggeration = terrain?.exaggeration ?? 1;
     const ribbons = () =>
       this.ribbonRenderer?.draw({
         matrix,
@@ -320,7 +330,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   private onSourceData = (e: MapSourceDataEvent) => {
-    if (e.sourceId === this.tiles.source || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
+    if ([this.tiles.source, ...this.otherSources()].includes(e.sourceId) || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
   };
 
   /** How long the last rebuild took (ms). */
@@ -344,7 +354,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** Build from the tiles loaded now; nothing to do when neither they nor the terrain changed. */
   private rebuild() {
     const { map, gl } = this;
-    const exaggeration = map?.getTerrain() ? (map.getTerrain()!.exaggeration ?? 1) : 0;
+    const terrain = map?.getTerrain();
+    const flat = !terrain;
+    const exaggeration = terrain ? (terrain.exaggeration ?? 1) : +this.onFlat;
     if (!map || !gl || !exaggeration || !map.getSource(this.tiles.source)) return;
     const origin = MercatorCoordinate.fromLngLat(map.getCenter());
     const scale = origin.meterInMercatorCoordinateUnits();
@@ -354,6 +366,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const scope: Scope = {
       map,
       loaded,
+      flat,
       toMercator,
       fromMercator,
       toLngLat: (p) => new MercatorCoordinate(...toMercator(p)).toLngLat(),
@@ -370,6 +383,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const lines = this.tiles.lines?.();
     if (
       key === this.key &&
+      flat === this.flat &&
       lines === this.lines &&
       (this.remembered || !loaded) &&
       this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))
@@ -378,17 +392,19 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       return;
     }
     this.key = key;
+    this.flat = flat;
     this.remembered = loaded;
     this.asked = [];
     const ground: Ground = (x, y) => {
+      if (flat) return 0;
       const at = scope.toLngLat([x, y]);
       const h = elevation(map, at);
       this.asked.push({ at, height: rounded(h) });
       return h === undefined ? undefined : h / exaggeration;
     };
-    const terrain = map.getTerrain()!.source;
-    if (terrain !== this.terrain) this.forget();
-    this.terrain = terrain;
+    const source = terrain?.source ?? "";
+    if (source !== this.terrain) this.forget();
+    this.terrain = source;
     this.lines = lines;
     const mesh = this.build(pieces, ground, scope);
     this.settle?.(scope, true);
@@ -401,8 +417,15 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     map.triggerRepaint();
   }
 
-  protected query({ map }: Scope, filter: FilterSpecification, sourceLayer = this.tiles.sourceLayer, anyZoom = false): TileFeature[] {
-    return map.querySourceFeatures(this.tiles.source, {
+  protected query(
+    { map }: Scope,
+    filter: FilterSpecification,
+    sourceLayer = this.tiles.sourceLayer,
+    anyZoom = false,
+    source = this.tiles.source,
+  ): TileFeature[] {
+    if (!map.getSource(source)) return [];
+    return map.querySourceFeatures(source, {
       sourceLayer,
       filter: (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification,
     });

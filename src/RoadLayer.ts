@@ -2,7 +2,11 @@ import type { FilterSpecification } from "maplibre-gl";
 import { MeshLayer, type Cutter, type Piece, type Scope, type TileFeature } from "./MeshLayer";
 import { SIGHT } from "./bridges/approaches";
 import { cutter, type GroundCut } from "./groundLines";
-import { RAMP_WIDTH, ROAD_WIDTHS, type BridgeKind, type Point, type Road } from "./bridges/types";
+import type { Look } from "./styleLines";
+import { deckLabels, type DeckLabels, type LabelLine } from "./bridges/labels";
+import type { Bridge } from "./bridges/network";
+import { BRIDGE_PROFILES, kindOf, RAMP_WIDTH, ROAD_WIDTHS, type BridgeKind, type BridgePiece, type Ground, type Point, type Road } from "./bridges/types";
+import { DECK_LAYER, Decks, decksOf, MODEL_ZOOM, ON_LANDMARK, onDecks, onModel, type LandmarkOptions } from "./landmarks/decks";
 
 /** Size of a cell of the decks' memory in mercator units (10 m at the equator) and how many cells it holds at most. */
 const MEMORY_CELL = 2.5e-7;
@@ -27,25 +31,47 @@ const ON_GROUND = [
   ["in", ["get", "type"], ["literal", [...Object.keys(ROAD_WIDTHS), "path"]]],
 ] as never;
 
+/** Names and shields that go along a line. */
+const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
+/** The decks whose landmark is on the map. */
+const SHOWN = [">=", ["zoom"], MODEL_ZOOM] as unknown as FilterSpecification;
+const ALL_KINDS = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
+
+/** Where the symbols for the decks go. */
+export interface LabelOptions {
+  /** Source layer of the roads' names; with `onLabels` the symbols for the decks are worked out on every build. */
+  labelLayer?: string;
+  onLabels?: (labels: DeckLabels) => void;
+}
+
 /** Which ways on the ground the layers draw instead of the style, and what the ground keeps of them. */
 export class Takeover {
   /** By layer, in mercator. */
-  private readonly taken = new Map<string, Point[][]>();
+  private readonly taken = new Map<string, { lines: Point[][]; from?: FilterSpecification; onFlat: boolean }>();
   private ids: (number | string)[] = [];
   private key = "";
   private last = "";
 
   constructor(private readonly onGround: (cut: GroundCut) => void) {}
 
-  /** `taken` after a build; without one, only other tiles may have loaded. */
-  settle(layer: string, taken: Point[][] | undefined, scope: Scope, cut: Cutter, query: (filter: FilterSpecification, anyZoom?: boolean) => TileFeature[]) {
+  /** `taken` after a build, `from` other ways than those on the ground, too; without one, only other tiles may have loaded. */
+  settle(
+    layer: string,
+    taken: { lines: Point[][]; from?: FilterSpecification; onFlat: boolean } | undefined,
+    scope: Scope,
+    cut: Cutter,
+    query: (filter: FilterSpecification, anyZoom?: boolean) => TileFeature[],
+  ) {
     if (taken) this.taken.set(layer, taken);
-    const all = [...this.taken.values()].flat();
+    // Without terrain most of the layers draw nothing.
+    const now = [...this.taken.values()].filter(({ onFlat }) => onFlat || !scope.flat);
+    const all = now.flatMap(({ lines }) => lines);
+    const from = ["any", ON_GROUND, ...now.flatMap(({ from }) => (from ? [from] : []))] as never;
     if (!all.length && !this.key) return;
     const without = cutter(all.map((line) => line.map(scope.fromMercator)));
     // Not from coarse terrain while tiles still load: every change makes MapLibre draw the ground anew.
     if (taken && scope.loaded) {
-      const found = all.length ? query(ON_GROUND).filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(points).cut)) : [];
+      const found = all.length ? query(from).filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(points).cut)) : [];
       this.ids = [...new Set(found.map(({ id }) => id!))];
     }
     const { ids } = this;
@@ -111,25 +137,98 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
 
   /** Where the ways on the ground are drawn by this layer instead, in mercator; set by the build. */
   protected taken: Point[][] = [];
+  /** Which other ways than those on the ground it draws instead of the style. */
+  protected takenFrom?: FilterSpecification;
   /** Shared by the layers of the same roads: a way may lead from a bridge into a tunnel. */
   protected readonly takeover?: Takeover;
 
   protected settle(scope: Scope, built: boolean) {
-    this.takeover?.settle(this.id, built ? this.taken : undefined, scope, this.cutter(scope), (filter, anyZoom) =>
-      this.query(scope, filter, undefined, anyZoom),
-    );
+    const taken = built ? { lines: this.taken, from: this.takenFrom, onFlat: this.onFlat } : undefined;
+    this.takeover?.settle(this.id, taken, scope, this.cutter(scope), (filter, anyZoom) => this.query(scope, filter, undefined, anyZoom));
   }
 
-  /** What runs on the ground: piers keep off it, and the bridges go over into it. */
-  protected ways(scope: Scope): Road[] {
+  /** What runs on the ground: piers keep off it, and the bridges go over into it. Of the ways on landmarks only `rest`, if given. */
+  protected ways(scope: Scope, rest?: BridgePiece[]): Road[] {
     const cut = this.cutter(scope);
-    return this.query(scope, ON_GROUND).flatMap((feature) => {
-      const { properties } = feature;
-      const type = String(properties?.type);
-      const width = type === "path" ? 0 : properties?.ramp === 1 ? RAMP_WIDTH : ROAD_WIDTHS[type];
-      const family = type === "path" ? "path" : type === "railway" ? "track" : "road";
+    const roadOf = (points: Point[], look: Look): Road => {
+      const type = String(look.properties.type);
+      const width = type === "path" ? 0 : look.properties.ramp === 1 ? RAMP_WIDTH : (ROAD_WIDTHS[type] ?? 0);
+      return { points, width, family: type === "path" ? "path" : type === "railway" ? "track" : "road", look };
+    };
+    const roads = this.query(scope, ON_GROUND).flatMap((feature) => {
       const look = this.lookOf(feature);
-      return cut(feature).map(({ points }): Road => ({ points, width, family, look }));
+      if (rest && onModel(look)) return [];
+      return cut(feature).map(({ points }) => roadOf(points, look));
     });
+    const left = rest?.filter(({ properties }) => properties?.crossing !== "bridge" && properties?.crossing !== "tunnel") ?? [];
+    return [...roads, ...left.map(({ points, properties = {}, tileZoom = this.tiles.tileZoom }) => roadOf(points, { properties, tileZoom }))];
+  }
+
+  protected landmarks?: LandmarkOptions;
+  protected otherSources() {
+    return this.landmarks ? [this.landmarks.source, this.landmarks.decks()] : [];
+  }
+  /** Which landmarks with decks are on the map, for the key of what depends on them. */
+  protected shownKey = "";
+
+  private decksIn(scope: Scope) {
+    return this.query(scope, SHOWN, DECK_LAYER, false, this.landmarks?.decks());
+  }
+
+  /** The ways on landmarks in the tiles that have the models, whole; none while no landmark with a deck is on the map. */
+  protected onLandmarks(scope: Scope): BridgePiece[] {
+    const { landmarks } = this;
+    this.shownKey = "";
+    if (!landmarks?.shown()) return [];
+    const here = new Set(this.decksIn(scope).map(({ properties }) => String(properties?.id)));
+    if (!here.size) return [];
+    this.shownKey = `on${[...here].sort().join()}`;
+    const cut = this.cutter(scope);
+    return this.query(scope, ON_LANDMARK).flatMap((feature) => {
+      const { properties } = feature;
+      const look = this.lookOf(feature);
+      const kind = kindOf(properties, ALL_KINDS);
+      if (!kind || !onModel(look)) return [];
+      return cut(feature).map((piece): BridgePiece => ({
+        ...piece,
+        kind,
+        ramp: properties?.ramp === 1,
+        layer: Number(properties?.layer ?? 0),
+        ...look,
+      }));
+    });
+  }
+
+  /** What of the ways on landmarks lies on their decks, and what is left of them. */
+  protected lift(onLandmarks: BridgePiece[], ground: Ground, scope: Scope): { ways: Bridge[]; rest: BridgePiece[] } {
+    if (!onLandmarks.length) return { ways: [], rest: [] };
+    const features = this.decksIn(scope).map(({ properties }) => properties ?? {});
+    const decks = decksOf(features, scope.toLocal, ground);
+    return decks.length ? onDecks(onLandmarks, new Decks(decks, onLandmarks), ground) : { ways: [], rest: onLandmarks };
+  }
+
+  /** The bridges in the tiles that lie on no model. */
+  protected bridgesBeside(scope: Scope): { points: Point[]; kind: BridgeKind }[] {
+    const cut = this.cutter(scope);
+    return this.query(scope, ["==", ["get", "crossing"], "bridge"] as never).flatMap((feature) => {
+      const kind = onModel(this.lookOf(feature)) ? undefined : kindOf(feature.properties, ALL_KINDS);
+      return kind ? cut(feature).map(({ points }) => ({ points, kind })) : [];
+    });
+  }
+
+  /** The arrows, names and shields that belong on the decks. */
+  protected label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope, { labelLayer, onLabels }: LabelOptions) {
+    if (!labelLayer || !onLabels) return;
+    const { sourceLayer } = this.tiles;
+    const cut = this.cutter(scope);
+    const lines: LabelLine[] = pieces.map(({ points, properties = {} }) => ({ points, properties, sourceLayer, name: false, symbols: true }));
+    if (bridges.length)
+      for (const feature of this.query(scope, LINES, labelLayer)) {
+        const properties: Record<string, unknown> = feature.properties ?? {};
+        const { name, ref } = properties;
+        for (const { points } of cut(feature)) lines.push({ points, properties, sourceLayer: labelLayer, name: !!name, symbols: !!ref });
+      }
+    const { map, toLngLat } = scope;
+    onLabels(deckLabels(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
   }
 }

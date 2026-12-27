@@ -1,7 +1,8 @@
 import { featureFilter } from "@maplibre/maplibre-gl-style-spec";
 import { describe, expect, it } from "vitest";
 import { clipLine } from "../src/MeshLayer";
-import { buildMesh, BRIDGE_PARTS } from "../src/bridges/mesh";
+import { BRIDGE_PARTS } from "../src/bridges/frames";
+import { buildMesh } from "../src/bridges/mesh";
 import { VERTEX_FLOATS } from "../src/mesh";
 import { buildBridges, rising } from "../src/bridges/network";
 import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";

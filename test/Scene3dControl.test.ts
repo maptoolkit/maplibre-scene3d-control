@@ -175,6 +175,7 @@ describe("Scene3dControl", () => {
       "scene3d-building_extruded",
       "scene3d-building_3d",
       "scene3d-trees",
+      "scene3d-landmark_roads",
       "road_label",
       "place_label",
       "scene3d-rocks",
@@ -205,6 +206,7 @@ describe("Scene3dControl", () => {
       "road_label",
       "scene3d-building_extruded",
       "scene3d-building_3d",
+      "scene3d-landmark_roads",
       "place_label",
     ]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('"no_such_layer"'));
@@ -436,6 +438,49 @@ describe("Scene3dControl", () => {
     expect(map.getLayer("scene3d-building_extruded")?.maxzoom).toBe(15);
   });
 
+  it("reads the decks of the landmarks once the tiles are known to have them, so that MapLibre keeps them", async () => {
+    const map = createMap();
+    const { load } = fakeLibrary();
+    new Scene3dControl({ library: load }).onAdd(map);
+    await flush();
+    let layers = ["road"];
+    const { getSource } = map;
+    map.getSource = ((id: string) => (id === "mtk" ? { vectorLayerIds: layers } : getSource(id))) as never;
+    map.loadSource("mtk");
+    expect(map.ids()).not.toContain("scene3d-landmark_deck"); // an error in MapLibre for tiles without that layer
+    layers = ["road", "landmark_deck"];
+    map.loadSource("mtk");
+    map.loadSource("mtk");
+    expect(map.ids().filter((id) => id === "scene3d-landmark_deck")).toHaveLength(1);
+    expect(map.getLayer("scene3d-landmark_deck")).toMatchObject({ type: "line", source: "mtk", "source-layer": "landmark_deck", filter: ["boolean", false] });
+    map.newStyle(baseLayers());
+    expect(map.ids()).not.toContain("scene3d-landmark_roads");
+  });
+
+  it("takes the decks from a second source of the same tiles when the map has cut its tiles before", async () => {
+    const map = createMap();
+    const { getSource, getStyle } = map;
+    map.getSource = ((id: string) => (id === "mtk" ? { vectorLayerIds: ["road", "landmark_deck"] } : getSource(id))) as never;
+    const mtk = { type: "vector", url: "https://example.com/mtk.json" };
+    map.getStyle = (() => ({ ...getStyle(), sources: { mtk } })) as never;
+    const control = new Scene3dControl({ library: fakeLibrary().load });
+    control.onAdd(map);
+    await flush();
+    expect(map.addSource).toHaveBeenCalledWith("scene3d-landmark_deck", mtk);
+    expect(map.getLayer("scene3d-landmark_deck")).toMatchObject({ source: "scene3d-landmark_deck" });
+    control.onRemove();
+    expect(map.getSource("scene3d-landmark_deck")).toBeUndefined();
+  });
+
+  it("leaves the roads to the bridges where the scene draws no landmarks", async () => {
+    const map = createMap({ metadata: { [SCENE3D_METADATA_KEY]: { version: 1, source: SCENE.source, bridges_3d: {} } } });
+    new Scene3dControl({ library: fakeLibrary().load }).onAdd(map);
+    await flush();
+    map.setTerrain({ source: "dem" });
+    expect(map.ids()).toContain("scene3d-bridges_3d");
+    expect(map.ids()).not.toContain("scene3d-landmark_roads");
+  });
+
   it("draws the landmarks as a layer of their own and keeps them out of the buildings", async () => {
     const isLandmark = ["==", ["get", "source"], "landmark"];
     const paint = {
@@ -462,6 +507,7 @@ describe("Scene3dControl", () => {
       "scene3d-trees",
       "road_label",
       "scene3d-landmarks_3d",
+      "scene3d-landmark_roads",
       "place_label",
       "scene3d-rocks",
     ]);
