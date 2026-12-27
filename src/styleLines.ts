@@ -321,6 +321,8 @@ export interface LookPiece extends Look {
 }
 /** Tiles round the lines, and joining moves their ends a little (m). */
 const ON_LINE_M = 3;
+/** Cosine of the angle up to which a piece runs along a line. Beyond it, it only crosses: the ramp above the motorway. */
+const ALONG = 0.95;
 const CELL_M = 24;
 
 /**
@@ -362,7 +364,9 @@ function lookup(pieces: LookPiece[]) {
       for (const { a, b, piece } of segments.near(...middle)) {
         if (piece.kind !== kind) continue;
         const { d } = closest(middle, a, b);
-        if (d < least) [best, least] = [piece, d];
+        if (d >= least) continue;
+        const [x, y, u, v] = [b[0] - a[0], b[1] - a[1], q.x - points[i].x, q.y - points[i].y];
+        if (Math.abs(x * u + y * v) >= ALONG * Math.hypot(x, y) * Math.hypot(u, v)) [best, least] = [piece, d];
       }
       return best;
     });

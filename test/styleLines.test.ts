@@ -167,6 +167,28 @@ describe("ribbons", () => {
       { type: "minor", crossing: "bridge" },
     ]);
   });
+
+  it("does not take the look of a way that only crosses", () => {
+    const piece = (points: [number, number][], type: string) => ({ points, kind: "motorway", properties: { type }, tileZoom: 14 });
+    const looks = looksAlong([
+      piece(
+        [
+          [24, -20],
+          [26, 20],
+        ],
+        "ramp",
+      ),
+      piece(
+        [
+          [-60, 0.5],
+          [60, 0.5],
+        ],
+        "motorway",
+      ),
+    ]);
+    const stations = [0, 10, 20, 30, 40].map((x) => ({ x, y: 0 }));
+    expect(looks("motorway", stations).map((l) => l?.properties.type)).toEqual(Array(4).fill("motorway"));
+  });
 });
 
 describe("the reach of a road's lines", () => {

@@ -127,7 +127,7 @@ export type BridgeKind = keyof typeof BRIDGE_PROFILES;
 const BRIDGE_TYPES: Record<BridgeKind, { type: string; subtypes?: string[] }> = {
   motorway: { type: "motorway" },
   railway: { type: "railway", subtypes: ["rail", "narrow_gauge", "preserved"] },
-  light_rail: { type: "railway", subtypes: ["light_rail", "subway"] },
+  light_rail: { type: "railway", subtypes: ["light_rail", "subway", "monorail"] },
   trunk: { type: "trunk" },
   primary: { type: "primary" },
   secondary: { type: "secondary" },

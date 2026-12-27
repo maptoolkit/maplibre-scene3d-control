@@ -954,6 +954,16 @@ describe("approaches", () => {
       expect(start(over(cutting, side, ...parts)).base).toBeCloseTo(100, 0);
     });
 
+    it("follows its own road at a fork, not the link road straight ahead", () => {
+      const fork = (end: Point, properties: object): Road => ({
+        ...road([[0, 0], end]),
+        look: { properties: { type: "motorway", ...properties }, tileZoom: 14 },
+      });
+      const b = over(cutting, fork([-200, 0], { ramp: 1 }), fork([-200, 40], {}));
+      expect(b.approach[0]).toBeGreaterThan(8);
+      expect(start(b).y).toBeCloseTo(-start(b).x * 0.2);
+    });
+
     it("leaves a road that slopes down to its bridge alone", () => {
       const slope = (x: number) => (x < 0 ? 95 - x * 0.09 : 95);
       expect(over(slope, before).approach[0]).toBeCloseTo(32);
@@ -1045,6 +1055,7 @@ describe("kindOf", () => {
     for (const type of ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "track"]) expect(kindOf({ type }, kinds)).toBe(type);
     expect(kindOf({ type: "railway", subtype: "rail" }, kinds)).toBe("railway");
     expect(kindOf({ type: "railway", subtype: "subway" }, kinds)).toBe("light_rail");
+    expect(kindOf({ type: "railway", subtype: "monorail" }, kinds)).toBe("light_rail");
     expect(kindOf({ type: "railway", subtype: "tram" }, kinds)).toBe("tram");
     expect(kindOf({ type: "railway", subtype: "miniature" }, kinds)).toBeUndefined();
     expect(kindOf({ type: "path", subtype: "footway" }, kinds)).toBe("path");

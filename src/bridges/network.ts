@@ -291,14 +291,17 @@ export function* bridgeSteps(
     }
     return nearest;
   };
-  // First the points that paths and steps share, so that no end takes the node at the other end of a short flight.
-  const shared = new Grid<Point>(SAME_M);
-  for (const { points, kind } of pieces)
-    if (familyOf(kind) === "path")
-      for (const p of [points[0], points[points.length - 1]]) {
-        if (shared.near(...p).some((q) => distance(p, q) < SAME_M) && !((nearestNode(p, "path")?.d ?? Infinity) < SAME_M)) newNode(p, "path");
-        shared.add(...p, p);
-      }
+  // First the points that pieces share: ends that a tile cuts side by side go on each in their own line, and no end of a
+  // short flight of steps takes the node at its other end.
+  const shared = new Grid<{ p: Point; family: string }>(SAME_M);
+  for (const { points, kind } of pieces) {
+    const family = familyOf(kind);
+    for (const p of [points[0], points[points.length - 1]]) {
+      if (shared.near(...p).some((q) => q.family === family && distance(p, q.p) < SAME_M) && !((nearestNode(p, family)?.d ?? Infinity) < SAME_M))
+        newNode(p, family);
+      shared.add(...p, { p, family });
+    }
+  }
   /**
    * The nodes at both ends of a piece. Flights of stairs and what lies between them can be shorter than SNAP_M: there the
    * nearest node counts, and the end farther from it gets one of its own.
@@ -900,7 +903,7 @@ function extend(edges: Edge[], nodes: { point: Point; edges: Set<number>; open: 
       const n = e.nodes[end];
       if (uses.get(n) !== 1 || nodes[n].open || nodes[n].meets !== undefined || e.kind === "steps") return [];
       const { points, kind } = e;
-      return [{ i, end, at: points[end ? points.length - 1 : 0], from: points[end ? points.length - 2 : 1], kind, length: lengthOf(points) }];
+      return [{ i, end, at: points[end ? points.length - 1 : 0], from: points[end ? points.length - 2 : 1], kind, ramp: e.ramp, length: lengthOf(points) }];
     }),
   );
   const added = edges.map((): [number, number] => [0, 0]);

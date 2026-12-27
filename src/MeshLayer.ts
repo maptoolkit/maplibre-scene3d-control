@@ -7,7 +7,7 @@ import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLi
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
-/** A slow device waits this many times as long as the last rebuild took, so that the map stays usable while tiles load. */
+/** While the map moves or loads a slow device waits this many times as long as the last rebuild took, so that the map stays usable. */
 const REBUILD_PAUSE = 4;
 /** A rebuild in steps goes on for this long (ms) at a time, then the map gets its turn: less while it moves, for the frames in between. */
 const SLICE_MS = { moving: 12, still: 32 };
@@ -193,6 +193,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private origin = new MercatorCoordinate(0, 0);
   private terrain = "";
   private timer?: ReturnType<typeof setTimeout>;
+  /** When the timer goes off. */
+  private due = 0;
 
   constructor(
     readonly id: string,
@@ -385,18 +387,23 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private stale = false;
 
   private schedule = () => {
-    this.timer ??= setTimeout(
-      () => {
-        this.timer = undefined;
-        if (this.work) {
-          this.stale = true;
-          return;
-        }
-        this.took = 0;
-        this.advance((this.work = this.rebuild()));
-      },
-      Math.max(REBUILD_MS, this.took * REBUILD_PAUSE),
-    );
+    const now = performance.now();
+    if (this.timer !== undefined && this.due <= now + REBUILD_MS) return;
+    // Nothing more to wait for: a bridge that is still missing would be so for seconds on a map at rest.
+    const ready = !!this.map?.areTilesLoaded() && !this.map.isMoving();
+    const pause = ready ? REBUILD_MS : Math.max(REBUILD_MS, this.took * REBUILD_PAUSE);
+    if (this.timer !== undefined && this.due <= now + pause) return;
+    clearTimeout(this.timer);
+    this.due = now + pause;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.work) {
+        this.stale = true;
+        return;
+      }
+      this.took = 0;
+      this.advance((this.work = this.rebuild()));
+    }, pause);
   };
 
   /** Some steps of a rebuild, and the rest later. */
