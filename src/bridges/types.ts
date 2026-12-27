@@ -141,14 +141,21 @@ export const ofKinds = (kinds: readonly BridgeKind[]) => [
   }),
 ];
 
+/** The kinds of long bridges. Of them the distance shows too much for the deck to end with the finer tiles. */
+const FAR_KINDS: readonly BridgeKind[] = ["motorway", "railway", "trunk", "primary"];
+/** The zoom of the tiles from which on {@link FAR_KINDS} are built, if the other kinds are from `tileZoom` on. */
+export const farZoom = (tileZoom: number) => tileZoom - 1;
+
 /**
- * The bridges of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. A
+ * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones from {@link farZoom} on; the layer builds them and the style's lines leave them out. A
  * bridge under a landmark (`landmark` = 1, as on the labels) is left to the landmark.
  */
-export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): FilterSpecification {
+export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far: boolean): FilterSpecification {
+  const long = far ? kinds.filter((k) => FAR_KINDS.includes(k)) : [];
+  const from = [">=", ["zoom"], tileZoom];
   return [
     "all",
-    [">=", ["zoom"], tileZoom],
+    long.length ? ["any", from, ["all", [">=", ["zoom"], farZoom(tileZoom)], ofKinds(long)]] : from,
     ["==", ["get", "crossing"], "bridge"],
     ["!=", ["get", "landmark"], 1],
     ofKinds(kinds),
@@ -156,7 +163,11 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): Fi
 }
 
 /** The outlines of bridges (`man_made=bridge`) in the same tiles: they lie on the ground, which the bridges leave. */
-export const bridgeAreaFilter = (tileZoom: number) => ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "type"], "bridge"]];
+export const bridgeAreaFilter = (tileZoom: number, far: boolean) => [
+  "all",
+  [">=", ["zoom"], far ? farZoom(tileZoom) : tileZoom],
+  ["==", ["get", "type"], "bridge"],
+];
 
 /** Steps on the ground; those that end where a path's bridge does lead up to it. */
 export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;

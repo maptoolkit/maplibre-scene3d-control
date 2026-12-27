@@ -21,7 +21,7 @@ import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX
 import { GroundLines } from "./groundLines";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
-import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, type BridgeKind, type BridgePart } from "./bridges/types";
+import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -134,7 +134,10 @@ export interface Scene3dManifest {
     models?: boolean;
     /** The kinds to build, values of the tiles' `type`; all the control knows when missing. */
     types?: BridgeKind[];
-    /** Zoom of the tiles (not of the map) from which on their bridges are built (default 14). */
+    /**
+     * Zoom of the tiles (not of the map) from which on their bridges are built (default 14); motorways, trunk and primary
+     * roads and railways one zoom earlier, so that long bridges do not end in the distance.
+     */
     tile_zoom?: number;
     /**
      * CSS colours that replace the defaults, which match the Summer style. Tracks and paths are the style's own lines on
@@ -371,6 +374,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private generation = 0;
   private warned = new Set<string>();
   /** The bridges and lifts, and which of the style's lines each of them replaces. */
+  /** Whether the long bridges are built from the coarser tiles of the distance as well, see syncFar. */
+  private far = true;
   private terrainLayers: { layer: BridgeLayer | LiftLayer | TunnelLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] = [];
   /** The symbols for the decks of the bridges, and the layers that draw them: copies of the style's with other heights. */
   private deckLabels = NO_LABELS;
@@ -578,9 +583,28 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   private onZoom = () => {
+    this.syncFar();
     if (!this.map || this.lib || !this.scene || !usesLibrary(this.scene) || this.map.getZoom() < this.options.minzoom) return;
     this.loadCustom(this.scene, this.generation);
   };
+
+  /**
+   * Long bridges go on in the coarser tiles of the distance, but not in a map that shows a whole city in such tiles: there
+   * they would be many, and too small to see their height.
+   */
+  private syncFar() {
+    if (!this.map || !this.scene?.bridges_3d || !this.styleReady()) return;
+    const { kinds, tileZoom } = bridgesOf(this.scene);
+    const far = this.map.getZoom() >= farZoom(tileZoom);
+    if (far === this.far) return;
+    this.far = far;
+    const bridges = this.terrainLayers.find(({ layer }) => layer instanceof BridgeLayer);
+    if (!bridges) return;
+    bridges.filter = bridgeFilter(kinds, tileZoom, far);
+    if (!this.map.getTerrain()) return;
+    this.showLines();
+    this.leaveOutLines();
+  }
 
   /** `["global-state", "pitch"]` for the scene's opacity fades. Whole degrees: each change is a style update. */
   private syncPitch = () => {
@@ -793,6 +817,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   private addTerrainLayers(scene: Scene3dManifest) {
     const { bridges_3d, lifts_3d, tunnels_3d } = scene;
+    this.far = this.map!.getZoom() >= farZoom(bridgesOf(scene).tileZoom);
     const prefix = this.options.idPrefix;
     // The same for bridges and tunnels, unless they come from different roads: the ground is that of the bridges then.
     const roads = bridges_3d ? bridgesOf(scene) : tunnels_3d ? tunnelsOf(scene) : undefined;
@@ -819,12 +844,13 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     }
     if (bridges_3d) {
       const options = bridgesOf(scene);
-      this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
+      this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom, this.far), () => {
         const labels = hasSymbolHeight() ? { labelLayer: bridges_3d["label-layer"] ?? "road_label", onLabels: this.onDeckLabels } : {};
         return new BridgeLayer({
           id: `${prefix}bridges_3d`,
           ...options,
           ...labels,
+          far: () => this.far,
           takeover: takeoverOf(options),
           lines: this.linesOf(options),
           models: bridges_3d.models,
@@ -905,7 +931,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       // The outline of a bridge from above: without the road on it, a pale strip at the bottom of the valley.
       const bridges = this.terrainLayers.some((l) => l.source === source && l.sourceLayer === sourceLayer && l.layer instanceof BridgeLayer);
       if (!bridges || !JSON.stringify(layer.filter ?? null).includes('"bridge"')) return undefined;
-      return ["!", bridgeAreaFilter(bridgesOf(this.scene!).tileZoom)];
+      return ["!", bridgeAreaFilter(bridgesOf(this.scene!).tileZoom, this.far)];
     }
     const filters = this.terrainLayers
       .filter(
@@ -1016,7 +1042,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       ["==", ["get", LABEL_SOURCE], what],
       ["any", ["==", ["get", LABEL_ZOOM], 0], [">=", ["zoom"], ["+", ["get", LABEL_ZOOM], later]]],
     ];
-    const minzoom = this.scene?.bridges_3d?.tile_zoom ?? 14;
+    const minzoom = farZoom(this.scene?.bridges_3d?.tile_zoom ?? 14);
     const add = (layer: { id: string } & Record<string, unknown>) => {
       map.addLayer(layer as unknown as LayerSpecification, before);
       this.labelLayers.push(layer.id);

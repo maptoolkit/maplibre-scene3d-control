@@ -379,7 +379,7 @@ export function buildMesh(bridges: Bridge[], roads: Road[] = [], spreadOf: Sprea
     const [before, after] = bridge.approach;
     const length = bridge.length - before - after;
     const on = (s: number) => at(before + s);
-    const arched = profile.construction === "viaduct" && height >= ARCH_MIN_HEIGHT && length >= ARCH_MIN_LENGTH;
+    const arched = profile.construction === "viaduct" && !bridge.assumed && height >= ARCH_MIN_HEIGHT && length >= ARCH_MIN_LENGTH;
     const { min, max, perHeight } = profile.span;
     const target = Math.min(max, Math.max(min, height * perHeight));
     const spans = length <= profile.freeSpan ? 1 : Math.ceil(length / target);

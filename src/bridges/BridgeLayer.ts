@@ -6,12 +6,25 @@ import { deckLabels, type DeckLabels, type LabelLine } from "./labels";
 import { looksAlong, type Look } from "../styleLines";
 import { BRIDGE_PARTS, buildMesh, deckRibbon, type Spread } from "./mesh";
 import { buildBridges, familyOf, Grid, SNAP_M, type Bridge } from "./network";
-import { BRIDGE_COLORS, bridgeFilter, kindOf, STAIRS_FILTER, type BridgeKind, type BridgePart, type BridgePiece, type Ground, type Point } from "./types";
+import {
+  BRIDGE_COLORS,
+  bridgeFilter,
+  farZoom,
+  kindOf,
+  STAIRS_FILTER,
+  type BridgeKind,
+  type BridgePart,
+  type BridgePiece,
+  type Ground,
+  type Point,
+} from "./types";
 
 /** Names and shields that go along a line. */
 const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
 export interface BridgeLayerOptions extends TileOptions {
   id: string;
+  /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
+  far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: Partial<Record<BridgePart, string>>;
   /** Source layer of the roads' names; with `onLabels` the symbols for the decks are worked out on every build. */
@@ -24,7 +37,7 @@ export interface BridgeLayerOptions extends TileOptions {
 /** Draws the bridges of a vector source's roads as generic 3D bridges over the map's terrain. */
 export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   constructor(private readonly options: BridgeLayerOptions) {
-    super(options.id, options, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
+    super(options.id, { ...options, tileZoom: farZoom(options.tileZoom) }, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
     this.takeover = options.takeover;
   }
   protected readonly takeover?: Takeover;
@@ -90,7 +103,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const bare = this.options.models === false;
     const hasRoutes = this.options.lines?.().hasRoutes ?? false;
     const looks = looksAlong(
-      pieces.map(({ points, kind, properties = {}, tileZoom = this.options.tileZoom }) => ({ points, kind, properties, tileZoom })),
+      pieces.map(({ points, kind, properties = {}, tileZoom = this.tiles.tileZoom }) => ({ points, kind, properties, tileZoom })),
       (hasRoutes ? ways : []).flatMap(({ points, family, look }) => (family && look ? [{ points, kind: family, ...look }] : [])),
     );
     const spreadOf = this.spreads(scope);
@@ -143,7 +156,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
             }))
           : [];
       });
-    const pieces = collect(bridgeFilter(kinds, tileZoom));
+    const pieces = collect(bridgeFilter(kinds, tileZoom, this.options.far?.() ?? true));
     // The stairs up to a path's bridge are not part of it in the data.
     if (kinds.includes("path") && kinds.includes("steps")) {
       const ends = new Grid<Point>(SNAP_M);
