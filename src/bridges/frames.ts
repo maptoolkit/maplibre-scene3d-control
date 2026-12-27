@@ -1,5 +1,5 @@
 import type { MeshBuilder as Builder, Vec, Vertex } from "../mesh";
-import { rising, type Bridge } from "./network";
+import { familyOf, rising, type Bridge } from "./network";
 import { BRIDGE_PROFILES, type BridgePart, type Point } from "./types";
 
 /** The parts in the order of their index in the vertices. */
@@ -10,6 +10,8 @@ export type MeshBuilder = Builder<BridgePart>;
 const LIFT = 0.15;
 /** A major road lies this much above the ramps and half as much above the minor roads that join it, so that its surface wins where they overlap. */
 const LIFT_OVER_RAMP = 0.15;
+/** Tracks on the bridge of a road lie lower than it: where the style draws the road wider than it is, that covers their edge. */
+const LIFT_ON_ROAD = 0.04;
 /** Thickness of the deck slab at its edge. */
 export const SLAB = 0.5;
 /** Piers and abutments reach this far into the ground, for slopes and for coarser terrain farther away. */
@@ -52,6 +54,7 @@ export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at
   const { surface } = BRIDGE_PROFILES[bridge.kind];
   // A path beside a road overlaps its deck: a sidewalk on top of it.
   const lift = bridge.ramp ? 0 : bridge.carried && surface === "path" ? LIFT_OVER_RAMP * 2 : surface === "ramp" ? LIFT_OVER_RAMP / 2 : LIFT_OVER_RAMP;
+  const isTrack = familyOf(bridge.kind) === "track";
   const frames = stations.map((s, i): Frame => {
     const before = unit(Math.max(0, i - 1));
     const after = unit(Math.min(stations.length - 2, i));
@@ -68,7 +71,7 @@ export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at
       left: [-dir[1] * miter, dir[0] * miter],
       ground: s.ground,
       base: s.base,
-      deck: s.camber - SUNK + (LIFT + lift + SUNK) * up,
+      deck: s.camber - SUNK + (LIFT + (isTrack && s.host && familyOf(s.host.kind) === "road" ? LIFT_ON_ROAD : lift) + SUNK) * up,
       spread,
     };
   });
