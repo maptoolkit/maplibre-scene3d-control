@@ -124,7 +124,7 @@ function addDeck(
         const [x, y] = beside(f, s * (half - rimOf(f, bridge) + (out ? Math.max(0, gap.width) + FILL_UNDER : -FILL_UNDER)), 0);
         return [x, y, gap.base, gap.offset - FILL_BELOW];
       };
-      mesh.quad(at(a, from, 0), at(a, from, 1), at(b, to, 1), at(b, to, 0), [0, 0, 1], "structure");
+      mesh.quad(at(a, from, 0), at(a, from, 1), at(b, to, 1), at(b, to, 0), [0, 0, 1], surface);
     });
   }
 }

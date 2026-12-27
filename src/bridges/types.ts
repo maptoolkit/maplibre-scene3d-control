@@ -195,13 +195,18 @@ export const STRUCTURE_AREA_FILTER = ["all", ["==", ["get", "type"], "bridge"], 
 /** Steps on the ground; those that end where a path's bridge does lead up to it. */
 export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
 
-/** `bridges_3d.colors`: CSS colours, the defaults match the Summer style and the landmarks' palette. */
+/** The parts that are the surface of a deck. The style's lines lie on them; they show beside and between these. */
+export const DECK_PARTS: readonly BridgePart[] = ["motorway", "ramp", "ballast", "path"];
+/** ... in a style without a layer for the areas of bridges, see `BridgeAreaColor`. */
+const DECK_COLOR = "hsl(45, 5%, 77%)";
+
+/** `bridges_3d.colors`: CSS colours. All but `steel` follow the style's layer for the areas of bridges, if it has one. */
 export const BRIDGE_COLORS: Record<BridgePart, string> = {
   structure: "#f0efeb",
-  motorway: "hsl(225, 35%, 65%)",
-  ramp: "hsl(225, 30%, 100%)",
-  ballast: "#d1ccc2",
-  path: "hsl(225, 15%, 85%)",
+  motorway: DECK_COLOR,
+  ramp: DECK_COLOR,
+  ballast: DECK_COLOR,
+  path: DECK_COLOR,
   steel: "#c3c5c9",
 };
 
