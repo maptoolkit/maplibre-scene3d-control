@@ -1,5 +1,17 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.14.0
+
+### Minor Changes
+
+- d7c62f7: Bridges are built after their type where the tiles tell it (`structure` on the layer `road`): suspension and cable-stayed bridges with towers and cables, trusses, arches, covered bridges, rope bridges, floating bridges, boardwalks and trestles. Bridges without a type look as before. New colour `steel` in `bridges_3d.colors`.
+- d7c62f7: Bridges with a landmark model carry the style's road: where the tiles mark a road with `landmark: 1` and tell the deck's course and height (source layer `landmark_deck`), its lines lie on the model, with and without terrain, instead of a generic bridge. Before, such a road stayed on the ground under the model.
+
+### Patch Changes
+
+- 69e8100: Bridges: calmer heights along long bridges and through junctions, and no missing parts. Tracks and roads that meet no longer raise each other because their pieces carry different layers. Every bridge keeps clear of the ground and the water, also where it forks or its ends have not been in view, and no deck is drawn below the water, where the railway of the Öresund bridge had vanished. Motorways, trunk and primary roads and railways are built from tiles one zoom coarser as well, so that a long bridge no longer ends in the distance.
+- f5002d5: Bridges, tunnels and lifts cost less while the map moves and loads, and look the same. Their layers share what they read from the tiles and cut every line only once, so the check that follows every new tile takes about half the time. Bridges and tunnels are rebuilt in short steps between which the map draws and answers: a rebuild no longer holds the map for its whole length, the longest stop is about a tenth of what it was.
+
 ## 0.13.1
 
 ### Patch Changes
