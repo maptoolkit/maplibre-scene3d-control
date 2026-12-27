@@ -20,6 +20,8 @@ export interface LandmarkOptions {
   source: string;
   /** Whether the models are on the map, where its tiles are of {@link MODEL_ZOOM} at least. */
   shown: () => boolean;
+  /** The source that has the decks: that of the roads or a second one of the same tiles. */
+  decks: () => string;
 }
 
 /** The deck of a landmark: its middle line, with heights (m) over the terrain at the landmark's anchor. */

@@ -165,18 +165,22 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   }
 
   protected landmarks?: LandmarkOptions;
-  protected otherSource() {
-    return this.landmarks?.source;
+  protected otherSources() {
+    return this.landmarks ? [this.landmarks.source, this.landmarks.decks()] : [];
   }
   /** Which landmarks with decks are on the map, for the key of what depends on them. */
   protected shownKey = "";
+
+  private decksIn(scope: Scope) {
+    return this.query(scope, SHOWN, DECK_LAYER, false, this.landmarks?.decks());
+  }
 
   /** The ways on landmarks in the tiles that have the models, whole; none while no landmark with a deck is on the map. */
   protected onLandmarks(scope: Scope): BridgePiece[] {
     const { landmarks } = this;
     this.shownKey = "";
     if (!landmarks?.shown()) return [];
-    const here = new Set(this.query(scope, SHOWN, DECK_LAYER).map(({ properties }) => String(properties?.id)));
+    const here = new Set(this.decksIn(scope).map(({ properties }) => String(properties?.id)));
     if (!here.size) return [];
     this.shownKey = `on${[...here].sort().join()}`;
     const cut = this.cutter(scope);
@@ -198,7 +202,7 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   /** What of the ways on landmarks lies on their decks, and what is left of them. */
   protected lift(onLandmarks: BridgePiece[], ground: Ground, scope: Scope): { ways: Bridge[]; rest: BridgePiece[] } {
     if (!onLandmarks.length) return { ways: [], rest: [] };
-    const features = this.query(scope, SHOWN, DECK_LAYER).map(({ properties }) => properties ?? {});
+    const features = this.decksIn(scope).map(({ properties }) => properties ?? {});
     const decks = decksOf(features, scope.toLocal, ground);
     return decks.length ? onDecks(onLandmarks, new Decks(decks, onLandmarks), ground) : { ways: [], rest: onLandmarks };
   }

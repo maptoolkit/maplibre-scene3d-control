@@ -208,7 +208,7 @@ Both only add to the tiles. A map without this control, and this control with ti
 - Of decks over each other, a road takes the one that carries its kind; where several do, the OSM `layer` decides.
 - The models are in tiles from zoom 15 on. In the distance the map uses coarser ones, there the bridge stays generic.
 - Names and shields move onto the deck with terrain only, under the same conditions as on bridges.
-- MapLibre drops source layers that no style layer reads from the tiles it cuts for map zooms from 17 on. The control therefore adds an invisible layer (`scene3d-landmark_deck`). Add the control before the map has loaded: tiles cut earlier have no decks, and their bridges stay generic until they load again.
+- MapLibre drops source layers that no style layer reads from the tiles it cuts for map zooms from 17 on, and keeps the cut tiles. The control therefore adds an invisible layer (`scene3d-landmark_deck`). Added to a map whose tiles have loaded already, it reads the decks from a second source of the same tiles (same id); the browser has them in its cache.
 
 ### Tunnels (`tunnels_3d`)
 

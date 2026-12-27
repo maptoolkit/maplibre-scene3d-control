@@ -183,9 +183,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
 
   /** Whether it is there on a map without terrain as well. */
   protected readonly onFlat: boolean = false;
-  /** Another source whose tiles it reads. */
-  protected otherSource(): string | undefined {
-    return undefined;
+  /** Other sources whose tiles it reads. */
+  protected otherSources(): string[] {
+    return [];
   }
   /** Whether the last build was for a map without terrain. */
   private flat = false;
@@ -330,7 +330,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   private onSourceData = (e: MapSourceDataEvent) => {
-    if ([this.tiles.source, this.otherSource()].includes(e.sourceId) || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
+    if ([this.tiles.source, ...this.otherSources()].includes(e.sourceId) || e.sourceId === this.map?.getTerrain()?.source) this.schedule();
   };
 
   /** How long the last rebuild took (ms). */
@@ -417,8 +417,15 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     map.triggerRepaint();
   }
 
-  protected query({ map }: Scope, filter: FilterSpecification, sourceLayer = this.tiles.sourceLayer, anyZoom = false): TileFeature[] {
-    return map.querySourceFeatures(this.tiles.source, {
+  protected query(
+    { map }: Scope,
+    filter: FilterSpecification,
+    sourceLayer = this.tiles.sourceLayer,
+    anyZoom = false,
+    source = this.tiles.source,
+  ): TileFeature[] {
+    if (!map.getSource(source)) return [];
+    return map.querySourceFeatures(source, {
       sourceLayer,
       filter: (anyZoom ? filter : ["all", [">=", ["zoom"], this.tiles.tileZoom], filter]) as unknown as FilterSpecification,
     });

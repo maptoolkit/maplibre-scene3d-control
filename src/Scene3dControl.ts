@@ -16,7 +16,7 @@ import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
 import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
 import { LandmarkLayer } from "./landmarks/LandmarkLayer";
-import { DECK_LAYER, ON_LANDMARK } from "./landmarks/decks";
+import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK } from "./landmarks/decks";
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
@@ -390,6 +390,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** The ways on the ground that the decks of the bridges take over beyond their ends. */
   private groundLines?: GroundLines;
   private takeover?: Takeover;
+  /** The source that has the decks of the landmarks, see keepDecks. */
+  private decksSource?: string;
   /** The style's line layers (and those with arrows or the outlines of bridges) that leave out what is drawn in 3D. */
   private replacedLines: { id: string; without: unknown[] }[] = [];
   /** The style's own lines per source layer, for what is drawn in 3D as the style draws it. */
@@ -559,7 +561,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   /** The roads' source tells only now which layers it has, before its first tile. */
   private onSourceData = (e: MapSourceDataEvent) => {
-    if (e.sourceDataType === "metadata" && this.scene && this.styleReady() && e.sourceId === bridgesOf(this.scene).source) this.keepDecks(this.scene);
+    if (e.sourceDataType === "metadata" && this.scene && this.styleReady() && e.sourceId === bridgesOf(this.scene).source) this.keepDecks(this.scene, true);
   };
 
   // A diffed setStyle (setStyle without { diff: false }) keeps the Style object. It drops our source
@@ -896,14 +898,17 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     return {
       source,
       shown: () => this.custom.length > 0 && !!(this.map?.getSource(source) as { vectorLayerIds?: string[] } | undefined)?.vectorLayerIds,
+      decks: () => this.decksSource ?? bridgesOf(scene).source,
     };
   }
 
   /**
    * MapLibre drops what no style layer reads from the tiles it cuts for zooms past those of the source: a layer that
-   * reads the decks and draws nothing. Not for tiles without decks, where it would be an error.
+   * reads the decks and draws nothing. Not for tiles without decks, where it would be an error. MapLibre also remembers
+   * the tiles it has cut, so unless this is `early`, before the first tile, the decks come from a second source of the
+   * same tiles.
    */
-  private keepDecks(scene: Scene3dManifest) {
+  private keepDecks(scene: Scene3dManifest, early = false) {
     const map = this.map!;
     const { source } = bridgesOf(scene);
     const id = `${this.options.idPrefix}${DECK_LAYER}`;
@@ -913,7 +918,12 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       !(map.getSource(source) as { vectorLayerIds?: string[] } | undefined)?.vectorLayerIds?.includes(DECK_LAYER)
     )
       return;
-    map.addLayer({ id, type: "line", source, "source-layer": DECK_LAYER, filter: ["boolean", false] }, this.labelsAnchor());
+    this.decksSource = early ? source : id;
+    if (!early && !map.getSource(id)) map.addSource(id, map.getStyle().sources[source]);
+    map.addLayer(
+      { id, type: "line", source: this.decksSource, "source-layer": DECK_LAYER, minzoom: MODEL_ZOOM - 1, filter: ["boolean", false] },
+      this.labelsAnchor(),
+    );
     this.native.push(id);
   }
 
@@ -1175,7 +1185,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         if (this.styleReady()) this.groundLines?.remove();
         else this.groundLines?.stop();
         for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
-        if (map.getSource(this.sourceId()) && this.styleReady()) map.removeSource(this.sourceId());
+        for (const id of [this.sourceId(), `${this.options.idPrefix}${DECK_LAYER}`]) if (map.getSource(id) && this.styleReady()) map.removeSource(id);
         if (restore && this.styleReady()) {
           const props = styleProps(map);
           for (const { id, kind, property, value } of this.adjusted.values()) {
@@ -1193,6 +1203,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.replacedLines = [];
       this.styleLines.clear();
       this.groundLines = this.takeover = undefined;
+      this.decksSource = undefined;
       this.deckLabels = NO_LABELS;
       this.landmarkLabels = false;
       this.scene = null;
