@@ -1,15 +1,27 @@
 import type { FilterSpecification } from "maplibre-gl";
-import type { Ground } from "../bridges/types";
+import { longKinds, ofKinds, type Ground } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
 import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
-import { looksAlong, sidesOf } from "../styleLines";
+import { bendsOf, sidesOf } from "../styleLines";
+import { joinCoarse } from "./coarse";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
-import { tunnelSteps } from "./tunnels";
+import { tunnelSteps, type Tunnel } from "./tunnels";
 import { isCoveredKind, TUNNEL_COLORS, tunnelKindOf, widthOf, type TunnelKind, type TunnelPart, type TunnelPiece } from "./types";
 
 /** Built or not: a path may end at one that is not. */
 const TUNNELS = ["==", ["get", "crossing"], "tunnel"] as unknown as FilterSpecification;
+
+/**
+ * From this zoom of the tiles on the course of a tunnel is exact enough for its heights to serve in finer tiles, too, if it
+ * is so long (m) that they may show neither of its ends. They look for them in cells of this size (m).
+ */
+const REMEMBER_ZOOM = 12;
+const REMEMBER_LONG_M = 2000;
+const REMEMBER_M = 10;
+
+/** Near its ends a coarse tunnel may come out of the terrain as it is drawn: within this many of its cells it counts as below. */
+const BELOW_CELLS = 3;
 
 /** City railways run under the streets: a walk along one would end up down there, and hardly any line of an app does. */
 const UNDER_STREETS: readonly TunnelKind[] = ["light_rail", "tram"];
@@ -20,6 +32,8 @@ export interface TunnelLayerOptions extends TileOptions {
   colors?: Partial<Record<TunnelPart, string>>;
   /** Of the lines under the ground, on top of the style's own. */
   opacity?: number;
+  /** Whether the long ones are built from coarser tiles as well (default yes). */
+  far?: () => boolean;
   /** Gets the ways on the ground that would climb the slope above a tunnel's mouth. */
   takeover?: Takeover;
 }
@@ -46,8 +60,12 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected pieces(scope: Scope): TunnelPiece[] {
     // Without the takeover the style's lines of the others would show as well.
     const kinds = this.takeover ? this.options.kinds : this.options.kinds.filter((k) => !isCoveredKind(k));
-    const cut = this.cutter(scope);
-    return this.query(scope, TUNNELS).flatMap((feature) => {
+    const long = longKinds(kinds);
+    const coarse = ["all", ["<", ["zoom"], this.options.tileZoom], TUNNELS, ofKinds(long)] as unknown as FilterSpecification;
+    const far = long.length && (this.options.far?.() ?? true) ? this.query(scope, coarse, undefined, true) : [];
+    // A tunnel goes on from one zoom to another: then both are cut the same way.
+    const cut = this.cutter(scope, far.length ? (ofKinds(long) as unknown as FilterSpecification) : undefined);
+    return [...this.query(scope, TUNNELS), ...far].flatMap((feature) => {
       const { properties } = feature;
       const kind = tunnelKindOf(properties, kinds);
       return kind
@@ -57,24 +75,37 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   }
 
   protected *build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
-    const ways = pieces.length ? this.ways(scope) : [];
+    const isFar = ({ tileZoom }: TunnelPiece) => tileZoom < this.options.tileZoom;
+    // From afar there are no portals, and nothing else that has to do with what runs on the ground.
+    const near = !pieces.every(isFar);
+    const ways = near ? this.ways(scope) : [];
     yield;
     const inside = () => this.query(scope, TUNNELS).flatMap((feature) => this.cutter(scope)(feature).map(({ points }) => points));
-    const tunnels = yield* tunnelSteps(pieces, ground, this.recall(scope), ways, inside, pieces.length ? this.bridgesBeside(scope) : []);
-    this.remember(scope, tunnels);
+    const joined = pieces.some(isFar) ? yield* joinCoarse(pieces, isFar, (zoom) => this.tileM(scope, zoom)) : pieces;
+    yield;
+    const tunnels = yield* tunnelSteps(joined, ground, this.recall(scope), ways, inside, near ? this.bridgesBeside(scope) : []);
+    this.remember(
+      scope,
+      tunnels.flatMap((tunnel) => this.forMemory(tunnel)),
+    );
     yield;
     // A portal has room for the end of the road.
     this.taken = this.options.models === false ? tunnels.flatMap(({ mouths }) => mouths).map((line) => line.map(scope.toMercator)) : [];
     // The style keeps the lines of these kinds, but for those that are down here.
     this.takenTunnels = tunnels.filter(({ kind }) => isCoveredKind(kind)).map(({ stations }) => stations.map(({ x, y }) => scope.toMercator([x, y])));
-    const looks = looksAlong(pieces);
-    this.ribbons = tunnels.map(({ kind, stations }) => {
+    yield;
+    this.ribbons = tunnels.map((tunnel) => {
+      const zoom = Math.min(...tunnel.looks.map(({ tileZoom }) => tileZoom));
+      const isNear = zoom >= this.options.tileZoom;
+      const { stations, looks } = isNear ? tunnel : bendsOf(tunnel.stations, tunnel.looks);
       const sides = sidesOf(stations);
-      return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: 0 })), looks: looks(kind, stations) };
+      const farther = isNear ? 0 : this.cellM(scope, zoom) * BELOW_CELLS;
+      return { points: stations.map(({ x, y, at, base }, i) => ({ x, y, at, base, side: sides[i], offset: 0 })), looks, farther };
     });
+    yield;
     this.courses = tunnels
       .filter(({ kind }) => !UNDER_STREETS.includes(kind))
-      .map(({ kind, ramp, stations, open }) => ({
+      .map(({ kind, ramp, stations, open, looks }) => ({
         points: stations.map(({ x, y, base, ground }) => {
           const at = scope.toMercator([x, y]);
           return { x: at[0], y: at[1], base, offset: 0, ground };
@@ -83,8 +114,26 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
         track: kind === "railway",
         open,
         buried: true,
+        ...(looks.some(isFar) ? { zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)) } : {}),
       }));
     yield;
     return buildTunnelMesh(this.options.models === false ? [] : tunnels);
+  }
+
+  /** The heights to remember of a tunnel, also between stations that are farther apart than the finer tiles look. */
+  private forMemory(tunnel: Tunnel): Pick<Tunnel, "kind" | "settled" | "stations">[] {
+    const { kind, settled, stations, looks } = tunnel;
+    const zoom = Math.min(...looks.map(({ tileZoom }) => tileZoom));
+    if (zoom >= this.options.tileZoom) return [tunnel];
+    if (!settled || zoom < REMEMBER_ZOOM || stations[stations.length - 1].at < REMEMBER_LONG_M) return [];
+    const between = stations.slice(1).flatMap((b, i) => {
+      const a = stations[i];
+      const n = Math.max(1, Math.round((b.at - a.at) / REMEMBER_M));
+      return Array.from({ length: n }, (_, k) => {
+        const t = (k + 1) / n;
+        return { ...b, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, base: a.base + (b.base - a.base) * t };
+      });
+    });
+    return [{ kind, settled, stations: [stations[0], ...between] }];
   }
 }

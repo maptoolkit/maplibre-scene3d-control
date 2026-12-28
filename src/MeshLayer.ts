@@ -4,7 +4,7 @@ import { areaOf, type Area } from "./area";
 import type { Ground, Point } from "./bridges/types";
 import { VERTEX_FLOATS, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
-import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
+import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -505,7 +505,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     yield;
     this.settle?.(scope, true);
     yield;
-    const ribbons = lines && buildRibbons(this.ribbons, lines);
+    const ribbons = lines && (yield* ribbonSteps(this.ribbons, lines));
     yield;
     if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
     this.origin = origin;
@@ -570,21 +570,24 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     };
   }
 
-  /** Cuts the lines of features at the edges of their tiles: beyond them a tile repeats its neighbours. */
-  protected cutter(scope: Scope): Cutter {
-    return (scope.cut ??= this.newCutter(scope));
+  /**
+   * Cuts the lines of features at the edges of their tiles: beyond them a tile repeats its neighbours. For features of
+   * coarser tiles, too, with a filter by which to find these: something that is in every one of them that matters.
+   */
+  protected cutter(scope: Scope, coarser?: FilterSpecification): Cutter {
+    return coarser ? this.newCutter(scope, coarser) : (scope.cut ??= this.newCutter(scope));
   }
   /** One for all layers that read the same tiles the same way, and every feature only once. */
-  private newCutter(scope: Scope): Cutter {
+  private newCutter(scope: Scope, coarser?: FilterSpecification): Cutter {
     const read = scope.read ?? this.readsOf(scope.map);
     const origin = scope.toMercator([0, 0]).join();
     if (read.origin !== origin) read.cuts.clear();
     read.origin = origin;
     const { source, sourceLayer, tileZoom } = this.tiles;
-    const key = [this.reach, source, sourceLayer, tileZoom].join("|");
+    const key = [this.reach, source, sourceLayer, tileZoom, JSON.stringify(coarser)].join("|");
     let shared = read.cuts.get(key);
     if (!shared) read.cuts.set(key, (shared = { pieces: new WeakMap() }));
-    const cut = (shared.cutter ??= this.cutterOf(scope));
+    const cut = (shared.cutter ??= this.cutterOf(scope, coarser));
     const known = shared.pieces;
     return (feature, wanted) => {
       if (wanted) return cut(feature, wanted);
@@ -593,9 +596,10 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       return pieces;
     };
   }
-  private cutterOf(scope: Scope): Cutter {
+  private cutterOf(scope: Scope, coarser?: FilterSpecification): Cutter {
     const { toLocal, fromMercator } = scope;
-    const loaded = new Set(this.query(scope, ["literal", true] as never).map(({ tile }) => (tile ? `${tile.z}/${tile.x}/${tile.y}` : "")));
+    const inTiles = [this.query(scope, ["literal", true] as never), coarser ? this.query(scope, coarser, undefined, true) : []];
+    const loaded = new Set(inTiles.flatMap((features) => features.map(({ tile }) => (tile ? `${tile.z}/${tile.x}/${tile.y}` : ""))));
     /** The tiles that have a loaded one inside. */
     const within = new Set<string>();
     for (const key of loaded) {

@@ -837,17 +837,19 @@ describe("Scene3dControl", () => {
       expect(filterOf(map, "motorway")).toEqual(own);
     });
 
-    it("leaves the bridges of the coarser tiles to the style where the map is zoomed out", () => {
+    it("leaves the bridges of the coarser tiles to the style only where the map is a globe", () => {
       const { map } = setup();
       map.setTerrain({ source: "dem" });
-      const near = filterOf(map, "motorway");
-      expect(JSON.stringify(near)).toContain('[">=",["zoom"],13]');
-      map.setZoom(12.5);
-      expect(filterOf(map, "motorway")?.[1]).toEqual(own);
-      expect(filterOf(map, "motorway")).toHaveLength(3);
-      expect(JSON.stringify(filterOf(map, "motorway"))).not.toContain('[">=",["zoom"],13]');
-      map.setZoom(15);
-      expect(filterOf(map, "motorway")).toEqual(near);
+      const flat = filterOf(map, "motorway");
+      map.setZoom(8);
+      expect(filterOf(map, "motorway")).toEqual(flat);
+      Object.assign(map, { getProjection: () => ({ type: "globe" }) });
+      map.setZoom(8.5);
+      const globe = filterOf(map, "motorway");
+      expect(globe).toHaveLength(3);
+      expect(globe).not.toEqual(flat);
+      map.setZoom(12);
+      expect(filterOf(map, "motorway")).toEqual(flat);
       map.setTerrain(null);
       expect(filterOf(map, "motorway")).toEqual(own);
     });

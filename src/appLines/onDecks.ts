@@ -22,6 +22,8 @@ export interface DeckCourse {
   open: [start: boolean, end: boolean];
   /** Whether it is a tunnel, below the ground. */
   buried?: boolean;
+  /** The zoom of the tiles it is from, if they are so coarse that its course is not exact. */
+  zoom?: number;
 }
 
 /** A stretch of a line on a deck. */

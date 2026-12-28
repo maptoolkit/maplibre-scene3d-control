@@ -112,6 +112,12 @@ describe("ribbons", () => {
     expect(new Set(of(false, 10))).toEqual(new Set([0]));
   });
 
+  it("tell the depth they are to have", () => {
+    const points = line.map((p, i) => ({ ...p, side: sidesOf(line)[i], at: i * 100, base: 5, offset: 0 }));
+    const vertices = buildRibbons([{ points, looks: [look({ type: "motorway" }), undefined], farther: -40 }], new StyleLines(LAYERS));
+    expect(vertices[10]).toBe(-40);
+  });
+
   it("look like the piece of the tiles they run on, and beyond it like the next stretch", () => {
     const piece = (kind: string, points: Point[], name: string) => ({ kind, points, ...look({ name }) });
     const looks = looksAlong([
