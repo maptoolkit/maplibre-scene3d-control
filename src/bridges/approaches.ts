@@ -31,6 +31,11 @@ const NEAR = 8;
 const FAR = 24;
 /** A bank is looked for this far (m), if one can see farther than that. */
 const REACH = LONGEST + FAR / 2;
+/** Over a road that crosses or joins it goes on only up a bank higher than this (m). */
+const KERB = 1;
+const PATH_KERB = 1.5;
+/** A link road runs into its main road where the two overlap by this much (m). */
+const OVERLAP_M = 1.5;
 /** An end lies in a pit if the ground is this much (m) lower than the edge before it. */
 const PIT = 1;
 /** Lower than this (m) it is not a bank but the roughness of the terrain. */
@@ -191,8 +196,8 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
   const row = new Grid<number>(ROW_M);
   ends.forEach(({ at }, i) => row.add(...at, i));
 
-  /** The way ahead as far as one looks, and how much of it is free (m): up to the next junction. */
-  const walk = ({ at, from, kind, ramp }: FreeEnd, sight: number): { line: Point[]; free: number } => {
+  /** The way ahead as far as one looks, how much of it is free (m), up to the next junction, and how far it is to a road on the ground. */
+  const walk = ({ at, from, kind, ramp }: FreeEnd, sight: number, merges: boolean): { line: Point[]; free: number; edge: number } => {
     const family: Family = familyOf(kind);
     /** At a fork the road goes on as what it is, however straight a link road leaves it. */
     const isSame = ({ look }: Road) => !!look && kindOf(look.properties, [kind]) === kind && (look.properties.ramp === 1) === !!ramp;
@@ -251,6 +256,7 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
     let room = free ?? length;
     if (meets) room = Math.min(room, length / 2);
     // Not over a road or track that crosses or joins.
+    let edge = Infinity;
     let start = 0;
     for (let i = 1; i < line.length; i++) {
       const [a, b] = [line[i - 1], line[i]];
@@ -259,6 +265,12 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
         if (chain.has(s.way) || s.way.family === "path") continue;
         const t = crossing(s.a, s.b, a, b);
         if (t !== undefined) room = Math.min(room, start + d * t - (width + s.way.width) / 2);
+        if (s.way.family === "road" && family !== "track") {
+          if (t !== undefined) edge = Math.min(edge, start + d * t - (width + s.way.width) / 2);
+          // Nor onto the one it ends at, or the main road that a link road runs into.
+          else if (i === line.length - 1 && closest(b, s.a, s.b).d < SNAP_M) edge = Math.min(edge, start + d - (width + s.way.width) / 2);
+          else if (merges && s.way.look?.properties.ramp !== 1) edge = Math.min(edge, start + overlapFrom(a, b, s, (width + s.way.width) / 2 - OVERLAP_M));
+        }
         // A track that begins beside this one and runs along it does not join here.
         const beside = unit(s.a, s.b);
         if (Math.abs(beside[0] * (b[0] - a[0]) + beside[1] * (b[1] - a[1])) > BESIDE * d) continue;
@@ -270,30 +282,59 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
       }
       start += d;
     }
-    return { line: meets ? cut(line, length / 2) : line, free: room };
+    return { line: meets ? cut(line, length / 2) : line, free: Math.min(room, edge), edge };
   };
 
-  const besides = ends.map((end, i) => {
+  /** The ends in the same row, whatever their kind. */
+  const beside = (end: FreeEnd) => {
     const [ux, uy] = unit(end.from, end.at);
     return row.near(...end.at).filter((j) => {
       const other = ends[j];
       const [vx, vy] = unit(other.from, other.at);
-      return j === i || (familyOf(other.kind) === familyOf(end.kind) && distance(other.at, end.at) < ROW_M && ux * vx + uy * vy > 0.95);
+      return other === end || (distance(other.at, end.at) < ROW_M && ux * vx + uy * vy > 0.95);
     });
-  });
-  const walks = ends.map((end, i) => walk(end, sights[i]));
+  };
+  const besides = ends.map((end) => beside(end).filter((j) => familyOf(ends[j].kind) === familyOf(end.kind)));
+  // A link road alone runs into its main road there. One beside the main road's bridge goes as far as that.
+  const walks = ends.map((end, i) => walk(end, sights[i], !!end.ramp && besides[i].every((j) => ends[j].ramp)));
   const cliffs = ends.map(({ kind }) => (familyOf(kind) === "path" ? PATH_CLIFF : CLIFF));
   const heights = walks.map(({ line }) => heightsAlong(line, ground));
   const tops = heights.map((h, i) => (h ? bankTop(h, cliffs[i]) : 0));
   const lengths = walks.map(({ free }, i) =>
     Math.min(free, LONGEST, Math.max(SHORTEST, ends[i].room ?? 0, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))),
   );
-  return walks.map(({ line }, i) => {
+  /** The shorter one of two lengths, unless the end would lie on a bank there. */
+  const shorter = (i: number, length: number, limit: number) => {
+    if (length <= limit) return length;
+    const [low, high] = [Math.max(0, limit), length].map((at) => heights[i]?.[Math.round(at / STEP)] ?? 0);
+    return high - low > (familyOf(ends[i].kind) === "path" ? PATH_KERB : KERB) ? length : Math.max(0, limit);
+  };
+  const reached = walks.map(({ edge }, i) => {
     const level = lengths[i] < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
-    const length = Math.max(level, ...besides[i].map((j) => tops[j]));
+    // A road that crosses or joins is about as high as this one, unless the terrain has fallen into something there.
+    return shorter(i, Math.max(level, ...besides[i].map((j) => tops[j])), edge);
+  });
+  return walks.map(({ line }, i) => {
+    let length = reached[i];
+    if (ends[i].kind === "tram") {
+      // The deck of the road it runs on tells how far the bridge goes.
+      const roads = beside(ends[i]).filter((j) => familyOf(ends[j].kind) === "road");
+      if (roads.length) length = shorter(i, length, Math.max(...roads.map((j) => reached[j])));
+    }
     const seen = heights[i];
     return length ? cut(line, seen ? offPit(seen, length, cliffs[i]) : length).slice(1) : [];
   });
+}
+
+/** How far along a–b it comes closer than `most` to a road, Infinity if it does not. */
+function overlapFrom(a: Point, b: Point, road: { a: Point; b: Point }, most: number): number {
+  const d = distance(a, b);
+  const n = Math.max(1, Math.ceil(d / STEP));
+  for (let k = 0; k <= n; k++) {
+    const p: Point = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n];
+    if (closest(p, road.a, road.b).d < most) return (d * k) / n;
+  }
+  return Infinity;
 }
 
 /** The first `length` metres of a line. */

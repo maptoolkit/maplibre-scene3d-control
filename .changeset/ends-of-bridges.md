@@ -11,3 +11,4 @@ Ends and heights of bridges:
 - A small road that goes on as a path reaches the top of the bank too, and no end lies in an underpass behind the bridge.
 - Stairs that lead up to the middle of a footbridge reach its deck.
 - A footbridge that leads into the upper floor of a building stays up there.
+- The deck beyond a bridge stops before a road that crosses or joins at about the same height, a link road's before its main road, and the deck of tram tracks goes no farther than that of the road they run in.

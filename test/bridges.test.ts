@@ -989,6 +989,67 @@ describe("approaches", () => {
       expect(cut.approach[0]).toBeCloseTo(26, 0);
     });
 
+    it("stops before a road that crosses, unless the bank behind it is higher than a kerb", () => {
+      const cross = road([
+        [-20, -50],
+        [-20, 50],
+      ]);
+      const bank = (height: number) => (x: number) => 100 - height + height * Math.min(1, Math.max(0, (-x - 6) / 14));
+      expect(over(bank(0.8), before, cross).approach[0]).toBeCloseTo(9);
+      expect(over(bank(2.5), before, cross).approach[0]).toBeGreaterThan(15);
+    });
+
+    it("ends a link road where it runs into its main road", () => {
+      const ramp = { ...bridge, ramp: true };
+      const link = road(
+        [
+          [0, 0],
+          [-60, 0],
+        ],
+        { width: 7, look: { properties: { type: "motorway", ramp: 1 }, tileZoom: 15 } },
+      );
+      const main = road(
+        [
+          [40, 18],
+          [-60, 0],
+        ],
+        { look: { properties: { type: "motorway" }, tileZoom: 15 } },
+      );
+      const length = (...ways: Road[]) => buildBridges([ramp], () => 95, undefined, ways)[0].approach[0];
+      expect(length(link)).toBeGreaterThan(30);
+      expect(length(link, main)).toBeLessThan(length(link) - 5);
+    });
+
+    it("ends the tracks in a road with the bridge of the road", () => {
+      const track = piece(
+        [
+          [0, 2],
+          [400, 2],
+        ],
+        { kind: "tram" },
+      );
+      const rails = road(
+        [
+          [0, 2],
+          [-200, 2],
+        ],
+        { width: 5, family: "track" },
+      );
+      const fork = [
+        road([
+          [0, 0],
+          [-100, 10],
+        ]),
+        road([
+          [0, 0],
+          [-100, -10],
+        ]),
+      ];
+      const tram = (...ways: Road[]) => buildBridges([bridge, track], () => 95, undefined, [rails, ...ways]).find(({ kind }) => kind === "tram")!;
+      expect(tram(before).approach[0]).toBeGreaterThan(20);
+      expect(tram(...fork).approach[0]).toBe(0);
+    });
+
     it("leaves a road that slopes down to its bridge alone", () => {
       const slope = (x: number) => (x < 0 ? 95 - x * 0.09 : 95);
       expect(over(slope, before).approach[0]).toBeCloseTo(32);
