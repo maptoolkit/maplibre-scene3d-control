@@ -221,6 +221,8 @@ export interface BridgePiece {
   tileZoom?: number;
   /** The height of the deck of a landmark that the start / the end joins. */
   meets?: [start: number | undefined, end: number | undefined];
+  /** Of stairs in several flights: the level stretches between them. */
+  landings?: Point[][];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
