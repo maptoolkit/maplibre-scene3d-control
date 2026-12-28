@@ -12,6 +12,7 @@ import type {
   MapSourceDataEvent,
   SymbolLayerSpecification,
 } from "maplibre-gl";
+import { AppLines, hasAppLines } from "./appLines/AppLines";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
 import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
@@ -392,6 +393,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** The ways on the ground that the decks of the bridges take over beyond their ends. */
   private groundLines?: GroundLines;
   private takeover?: Takeover;
+  /** The lines of the app on the decks. */
+  private appLines?: AppLines;
   /** The source that has the decks of the landmarks, see keepDecks. */
   private decksSource?: string;
   /** The style's line layers (and those with arrows or the outlines of bridges) that leave out what is drawn in 3D. */
@@ -561,6 +564,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.areaColor?.changed();
     for (const name of this.styleLines.keys()) this.staleLines.add(name);
     this.syncWithStyle();
+    this.syncAppLines();
   };
 
   /** The roads' source tells only now which layers it has, before its first tile. */
@@ -584,7 +588,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.sceneRef = next; // the same scene in a new object
     }
     if (!this.scene) return;
-    if (this.custom.some((l) => !map.getLayer(l.id)) || this.terrainLayers.some(({ layer }) => !map.getLayer(layer.id))) this.refresh();
+    const own = [...this.custom, ...this.terrainLayers.map(({ layer }) => layer), ...(this.appLines ? [this.appLines] : [])];
+    if (own.some(({ id }) => !map.getLayer(id))) this.refresh();
     else if (
       this.native.some((id) => !map.getLayer(id)) ||
       [...this.copies, ...this.labelLayers].some((id) => !map.getLayer(id)) ||
@@ -677,6 +682,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         if (adjustsStyleLayers(scene)) this.adjustOnceBuildingsLoad(generation);
         this.addNative(scene);
         this.addTerrainLayers(scene);
+        this.addAppLines();
         if (this.lib) this.addCustom(scene, generation);
         else if (usesLibrary(scene) && map.getZoom() >= this.options.minzoom) this.loadCustom(scene, generation);
       }
@@ -952,6 +958,40 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.terrainLayers.push({ layer, source, sourceLayer, filter: ON_LANDMARK });
     map.addLayer(layer, this.beforeFor((scene.landmarks_3d ?? scene.building_3d)?.position, this.labelsAnchor()));
     this.leaveOutLines();
+    this.addAppLines();
+  }
+
+  /** The app's lines on the decks, once it has marked any. After all that draws decks: their surface would cover them. */
+  private addAppLines() {
+    const map = this.map!;
+    if (!hasAppLines(map)) return;
+    const layers = this.terrainLayers.flatMap(({ layer }) => (layer instanceof BridgeLayer || layer instanceof LandmarkLayer ? [layer] : []));
+    if (!layers.length) return;
+    const decks = () => layers.flatMap((layer) => layer.decks());
+    const ways = () => layers[0].groundLines();
+    if (this.appLines) this.removeAppLines();
+    const lines = (this.appLines = new AppLines({ prefix: this.options.idPrefix, decks, ways, isLegacyFilter }));
+    for (const layer of layers) layer.onDecks = () => lines.renew();
+    const order = map.getLayersOrder();
+    map.addLayer(lines, order[Math.max(...layers.map(({ id }) => order.indexOf(id))) + 1]);
+  }
+
+  private removeAppLines() {
+    if (!this.appLines) return;
+    if (this.styleReady()) this.appLines.restoreAll();
+    this.removeLayer(this.appLines);
+    this.appLines = undefined;
+  }
+
+  private syncAppLines() {
+    if (this.building || !this.styleReady()) return;
+    this.building = true; // copies of layers fire styledata
+    try {
+      if (this.appLines) this.appLines.sync();
+      else this.addAppLines();
+    } finally {
+      this.building = false;
+    }
   }
 
   private addTerrainLayer(
@@ -977,6 +1017,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (!this.map || !this.styleReady()) return;
     if (this.map.getTerrain()) this.leaveOutLines();
     else this.showLines();
+    this.appLines?.renew();
   };
 
   /** The style's line layers of a source layer, with the filters they have without us. */
@@ -1185,6 +1226,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     try {
       this.removeCustom();
       if (map) {
+        this.removeAppLines();
         for (const { layer } of this.terrainLayers) this.removeLayer(layer);
         this.removeDeckLabels();
         if (this.styleReady()) this.groundLines?.remove();

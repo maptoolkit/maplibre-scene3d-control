@@ -1,6 +1,7 @@
 import "./style.css";
 
 export { Scene3dControl, SCENE3D_METADATA_KEY } from "./Scene3dControl";
+export { ON_BRIDGES_METADATA_KEY } from "./appLines/AppLines";
 export type {
   Scene3dControlOptions,
   Scene3dManifest,

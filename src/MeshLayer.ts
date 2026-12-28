@@ -187,7 +187,7 @@ export function clipLine(line: Point[], [x0, y0, x1, y1]: [number, number, numbe
 export abstract class MeshLayer<Part extends string, P extends Piece> implements CustomLayerInterface {
   readonly type = "custom" as const;
   readonly renderingMode = "3d" as const;
-  private map?: MaplibreMap;
+  protected map?: MaplibreMap;
   private gl?: WebGL2RenderingContext;
   private program?: WebGLProgram;
   private vao?: WebGLVertexArrayObject;
@@ -313,11 +313,17 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.key = "";
   }
 
+  /** Whether the last build is on the map: with terrain, or without it if it is there on a flat map as well. */
+  protected get shown(): boolean {
+    const terrain = this.map?.getTerrain();
+    return !!this.map && (!!terrain || this.onFlat) && !terrain === this.drawnFlat;
+  }
+
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
     const { map, gl, program } = this;
-    const terrain = map?.getTerrain();
-    if (!map || !gl || !program || (!terrain && !this.onFlat) || !terrain !== this.drawnFlat) return;
-    const matrix = this.matrix(args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
+    if (!map || !gl || !program || !this.shown) return;
+    const terrain = map.getTerrain();
+    const matrix = matrixAround(this.origin, args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
     const exaggeration = terrain?.exaggeration ?? 1;
     const ribbons = () =>
       this.ribbonRenderer?.draw({
@@ -360,20 +366,6 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private lightColor(css: string) {
     if (css !== this.light.css) this.light = { css, rgb: parseColor(css, "#ffffff") };
     return this.light.rgb;
-  }
-
-  /** The map's matrix times the step from metres around the origin to mercator; in doubles, a float would jitter. */
-  private matrix(m: ArrayLike<number>): Float32Array {
-    const { x, y } = this.origin;
-    const s = this.origin.meterInMercatorCoordinateUnits();
-    const out = new Float32Array(16);
-    for (let i = 0; i < 4; i++) {
-      out[i] = m[i] * s;
-      out[4 + i] = -m[4 + i] * s;
-      out[8 + i] = m[8 + i] * s;
-      out[12 + i] = m[i] * x + m[4 + i] * y + m[12 + i];
-    }
-    return out;
   }
 
   private onChange = () => {
@@ -520,7 +512,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   protected query(
-    { map, read }: Scope,
+    { map, read }: Pick<Scope, "map" | "read">,
     filter: FilterSpecification,
     sourceLayer = this.tiles.sourceLayer,
     anyZoom = false,
@@ -658,6 +650,20 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       return pieces;
     };
   }
+}
+
+/** The map's matrix times the step from metres around an origin to mercator; in doubles, a float would jitter. */
+export function matrixAround(origin: MercatorCoordinate, m: ArrayLike<number>): Float32Array {
+  const { x, y } = origin;
+  const s = origin.meterInMercatorCoordinateUnits();
+  const out = new Float32Array(16);
+  for (let i = 0; i < 4; i++) {
+    out[i] = m[i] * s;
+    out[4 + i] = -m[4 + i] * s;
+    out[8 + i] = m[8 + i] * s;
+    out[12 + i] = m[i] * x + m[4 + i] * y + m[12 + i];
+  }
+  return out;
 }
 
 /** The lines of a feature, in degrees. */

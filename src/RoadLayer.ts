@@ -1,10 +1,11 @@
 import type { FilterSpecification } from "maplibre-gl";
-import { MeshLayer, type Cutter, type Piece, type Scope, type TileFeature } from "./MeshLayer";
+import { linesOf, MeshLayer, type Cutter, type Piece, type Scope, type TileFeature } from "./MeshLayer";
 import { SIGHT } from "./bridges/approaches";
 import { cutter, type GroundCut } from "./groundLines";
-import type { Look } from "./styleLines";
+import type { DeckCourse } from "./appLines/onDecks";
+import type { Look, RibbonPoint } from "./styleLines";
 import { deckLabels, type DeckLabels, type LabelLine } from "./bridges/labels";
-import type { Bridge } from "./bridges/network";
+import { familyOf, type Bridge } from "./bridges/network";
 import { BRIDGE_PROFILES, kindOf, RAMP_WIDTH, ROAD_WIDTHS, type BridgeKind, type BridgePiece, type Ground, type Point, type Road } from "./bridges/types";
 import { DECK_LAYER, Decks, decksOf, MODEL_ZOOM, ON_LANDMARK, onDecks, onModel, type LandmarkOptions } from "./landmarks/decks";
 
@@ -167,6 +168,41 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
     });
     const left = rest?.filter(({ properties }) => properties?.crossing !== "bridge" && properties?.crossing !== "tunnel") ?? [];
     return [...roads, ...left.map(({ points, properties = {}, tileZoom = this.tiles.tileZoom }) => roadOf(points, { properties, tileZoom }))];
+  }
+
+  /** The lines of these ways in degrees, for the lines of the app. */
+  groundLines(): number[][][] {
+    return this.map ? this.query({ map: this.map }, ON_GROUND).flatMap(({ geometry }) => linesOf(geometry)) : [];
+  }
+
+  /** The decks of the build under way, and those that are drawn. */
+  private courses: DeckCourse[] = [];
+  private drawnCourses: DeckCourse[] = [];
+
+  /** Note the decks of a build for the lines of the app; `points` is what the style's lines on each of them follow. */
+  protected course(bridges: Bridge[], points: (i: number) => RibbonPoint[], { toMercator }: Scope) {
+    this.courses = bridges.map(({ stations, width, kind, open }, i) => ({
+      points: points(i).map(({ x, y, base, offset }, k) => {
+        const at = toMercator([x, y]);
+        return { x: at[0], y: at[1], base, offset, ground: stations[k].ground };
+      }),
+      half: width / 2,
+      track: familyOf(kind) === "track",
+      open,
+    }));
+  }
+
+  /** The decks that are on the map now, in mercator. */
+  decks(): DeckCourse[] {
+    return this.shown ? this.drawnCourses : [];
+  }
+
+  /** Called when other decks are on the map. */
+  onDecks?: () => void;
+
+  protected drawn() {
+    this.drawnCourses = this.courses;
+    this.onDecks?.();
   }
 
   protected landmarks?: LandmarkOptions;
