@@ -3,7 +3,7 @@ import type { FilterSpecification } from "maplibre-gl";
 /** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
 export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path" | "steel";
 
-/** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
+/** How a bridge carries its deck. `viaduct`: arches where the tiles call it one and it stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
 
 /** How a bridge is built, as far as the tiles tell (`structure`, from OSM's `bridge:structure` and `bridge`). */
@@ -226,6 +226,8 @@ export interface BridgePiece {
   tileZoom?: number;
   /** The height of the deck of a landmark that the start / the end joins. */
   meets?: [start: number | undefined, end: number | undefined];
+  /** Of stairs in several flights: the level stretches between them. */
+  landings?: Point[][];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
