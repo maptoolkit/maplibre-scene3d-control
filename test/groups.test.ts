@@ -149,6 +149,15 @@ describe("ways side by side on one bridge", () => {
     expect(reach(short)).toBeCloseTo(reach(one));
   });
 
+  it("have no parapet between a road and its sidewalk where only the road lies in an outline", () => {
+    const short: OutlinesAt = (_, y) => (y < 3 ? [1] : []);
+    const inner = (outlinesAt?: OutlinesAt) =>
+      across(buildBridges([way("primary", 0), way("path", 8)], (x) => (x <= 0 || x >= 400 ? 100 : 80), undefined, [], undefined, outlinesAt)).filter(
+        ({ y, z }) => y > 3 && y < 7.5 && z > 100.6,
+      );
+    expect(inner(short)).toEqual(inner());
+  });
+
   it("have no parapets between them, and one row of piers", () => {
     const light = [way("light_rail", 14), way("primary", 0), way("path", -12)];
     const [joined, apart] = [build(light, one), build(light)].map((bridges) => ({ all: across(bridges), deck: middle(of(bridges, "primary")) }));

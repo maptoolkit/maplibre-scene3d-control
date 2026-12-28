@@ -459,7 +459,7 @@ export function* meshSteps(
   // Tracks and carriageways side by side, ramps joining: no parapet where another deck goes on.
   const cell = 24;
   const grid = new Grid<Segment>(cell);
-  /** What lies in an outline, which may be wide. */
+  /** What can be on one bridge with a way in an outline, which may be wide: those in outlines, and roads and sidewalks also without. */
   const outlined = new Grid<Segment>(OUTLINE_CELL);
   /** What has a host. */
   const guests = new Grid<Segment>(HOST_CELL);
@@ -470,7 +470,7 @@ export function* meshSteps(
     const segment = { owner: bridge, half, a, b, station: bridge.stations[i], outlines: outlinesOf(bridge, i), family: familyOf(bridge.kind) };
     const middle = [(a.x + b.x) / 2, (a.y + b.y) / 2] as const;
     grid.add(...middle, segment);
-    if (segment.outlines?.length) outlined.add(...middle, segment);
+    if (segment.outlines?.length || segment.family !== "track") outlined.add(...middle, segment);
     if (!segment.station.host) return;
     guests.add(...middle, segment);
     hosts.add(segment.station.host);
