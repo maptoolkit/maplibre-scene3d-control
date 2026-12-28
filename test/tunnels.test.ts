@@ -49,6 +49,22 @@ describe("buildTunnels", () => {
     for (const s of tunnel.stations) expect(s.ground).toBe(mountain(s.x));
   });
 
+  it("has no portal where a street crosses above before the ground covers it", () => {
+    const quay = piece([[0, 0], [1000, 0]]); // prettier-ignore
+    const portals = (at: number) => buildTunnels([quay], mountain, undefined, [...ROADS, road([[at, -50], [at, 50]])])[0].portals; // prettier-ignore
+    const [first] = buildTunnels([quay], mountain, undefined, ROADS)[0].portals;
+    const { at: length } = first[first.length - 1];
+    expect(portals(7)).toHaveLength(1);
+    expect(portals(length + 3)).toHaveLength(2);
+    // One that joins right at the mouth.
+    expect(portals(1)).toHaveLength(2);
+    // Hardly above the ground there: it ends below the street.
+    const [short] = portals(length - 1);
+    const { x, base, roof, at } = short[short.length - 1];
+    expect(at).toBeLessThan(length - 1);
+    expect(base + roof).toBeLessThan(mountain(x));
+  });
+
   it("goes below the ground of a flat city, the deeper the lower its layer, without a portal", () => {
     const at = (layer: number) =>
       buildTunnels(
@@ -142,6 +158,18 @@ describe("buildTunnels at bridges", () => {
 
   it("has one at both ends of a tunnel between two bridges", () => {
     expect(portalsAt([bridge(-200, 0), bridge(1000, 1010)]).portals).toHaveLength(2);
+  });
+
+  it("keeps off a street that crosses above, also at a bridge", () => {
+    const street = (at: number) => [road([[at, -50], [at, 50]])]; // prettier-ignore
+    const [first] = portalsAt([bridge(-200, 0)], mountain).portals;
+    const { at: length } = first[first.length - 1];
+    expect(portalsAt([bridge(-200, 0)], mountain, street(7)).portals).toHaveLength(0);
+    expect(portalsAt([bridge(-200, 0)], mountain, street(length + 9)).portals).toHaveLength(1);
+    const [short] = portalsAt([bridge(-200, 0)], mountain, street(length - 1)).portals;
+    expect(short[0]).toEqual(first[0]);
+    const { x, base, roof } = short[short.length - 1];
+    expect(base + roof).toBeLessThan(mountain(x));
   });
 
   it("has none where the ground does not cover the tunnel, and none at the bridge of another kind of way", () => {

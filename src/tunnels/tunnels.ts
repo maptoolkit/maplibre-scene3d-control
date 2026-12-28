@@ -1,5 +1,5 @@
 import { SIGHT } from "../bridges/approaches";
-import { closest, familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
+import { closest, crossing, familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
 import type { BridgeKind, Ground, Point, Road } from "../bridges/types";
 import { finish, type Steps } from "../mesh";
 import { isCoveredKind, PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelPiece } from "./types";
@@ -16,6 +16,11 @@ const COVERED_M = 40;
 const FOOT_M = 12;
 const FOOT_CLIMB = 0.06;
 const COVER_STEP = 2;
+/** The street that ends at a mouth, or one that joins there, does not cross the portal: that begins this far (m) behind it. */
+const CLEAR_M = 6;
+/** A street crosses a portal whose roof is up to this far (m) above the ground there: the roof goes down below the street instead. */
+const OVER_STREET_M = 2;
+const BELOW_STREET_M = 0.3;
 /** The dark of a portal begins this far (m) behind its front. */
 export const RECESS_M = 1.2;
 /** A bridge lies ahead of a mouth if it begins in this direction (cosine). */
@@ -247,6 +252,28 @@ export function* tunnelSteps(
       !within.has(n) &&
       (atBridge[n] || tips.near(...point).some((t) => goesOnAs(family, t.family) && distance(t.p, point) < SNAP_M)),
   );
+  const streets = new Grid<{ a: Point; b: Point; width: number }>(COVERED_M);
+  if (isPortal.some(Boolean))
+    for (const { points, width } of ways)
+      for (let i = 1; width > 0 && i < points.length; i++) {
+        const [a, b] = [points[i - 1], points[i]];
+        const n = Math.ceil(distance(a, b) / COVERED_M);
+        for (let k = 0; k < n; k++) streets.add(a[0] + ((b[0] - a[0]) * (k + 0.5)) / n, a[1] + ((b[1] - a[1]) * (k + 0.5)) / n, { a, b, width });
+      }
+  /** A portal ends before a street that crosses above. Where the ground is still too low for that it would stand on the street: none then. */
+  const beforeStreet = (portal: Portal, line: number): Portal | undefined => {
+    for (let i = 1; i < portal.length; i++) {
+      const [before, { x, y, at, base, roof }] = [portal[i - 1], portal[i]];
+      if (at < CLEAR_M) continue;
+      const street = streets.near(x, y).find(({ a, b }) => crossing([before.x, before.y], [x, y], a, b) !== undefined);
+      if (!street) continue;
+      const covers = (s: TunnelStation) => (ground(s.x, s.y) ?? 0) - s.base;
+      if (roof - covers({ x, y, at, base }) > OVER_STREET_M) return undefined;
+      const end = portal.findIndex((s) => s.at >= Math.max(line, at - street.width / 2));
+      return [...portal.slice(0, end), { ...portal[end], roof: covers(portal[end]) - BELOW_STREET_M }];
+    }
+    return portal;
+  };
   /** How far (m) a portal stands in front of the tunnel's end. */
   const moved = new Map<number, number>();
   const mouths = new Map<number, Point[]>();
@@ -339,13 +366,15 @@ export function* tunnelSteps(
     const along = stations.map(({ x, y, at }, i) => ({ x, y, at, base: -base[i], ground: above[i] }));
     const portals = ([0, 1] as const).flatMap((k) => {
       if (!isPortal[line.nodes[k]]) return [];
+      const covered = atBridge[line.nodes[k]] ? 0 : (moved.get(line.nodes[k]) ?? 0) + widthOf(line) / 2;
       const portal = portalOf(
         k ? [...along].reverse().map((s) => ({ ...s, at: along[last].at - s.at })) : along,
         PORTAL_HEIGHTS[line.kind] + 1,
-        atBridge[line.nodes[k]] ? 0 : (moved.get(line.nodes[k]) ?? 0) + widthOf(line) / 2,
+        covered,
         ground,
       );
-      return portal ? [portal] : [];
+      const clear = portal && beforeStreet(portal, covered);
+      return clear ? [clear] : [];
     });
     return {
       kind: line.kind,
