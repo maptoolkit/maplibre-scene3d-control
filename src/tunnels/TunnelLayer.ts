@@ -55,7 +55,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected *build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const ways = pieces.length ? this.ways(scope) : [];
     yield;
-    const tunnels = buildTunnels(pieces, ground, this.recall(scope), ways);
+    const tunnels = buildTunnels(pieces, ground, this.recall(scope), ways, pieces.length ? this.bridgesBeside(scope) : []);
     this.remember(scope, tunnels);
     yield;
     // A portal has room for the end of the road.

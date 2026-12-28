@@ -1,5 +1,6 @@
-import { familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
-import type { Ground, Point, Road } from "../bridges/types";
+import { SIGHT } from "../bridges/approaches";
+import { closest, familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
+import type { BridgeKind, Ground, Point, Road } from "../bridges/types";
 import { PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelPiece } from "./types";
 
 /** Distance (m) between two stations along a tunnel. */
@@ -14,6 +15,10 @@ const COVERED_M = 40;
 const FOOT_M = 12;
 const FOOT_CLIMB = 0.06;
 const COVER_STEP = 2;
+/** The dark of a portal begins this far (m) behind its front. */
+export const RECESS_M = 1.2;
+/** A bridge lies ahead of a mouth if it begins in this direction (cosine). */
+const AHEAD = 0.9;
 
 export interface TunnelStation {
   x: number;
@@ -102,14 +107,32 @@ function stationsAlong({ points, layers }: Line) {
 /**
  * Tunnels from the lines of the loaded tiles. The mirror image of a bridge: at its portals a tunnel lies on the ground,
  * between them it runs straight and gives way only downwards where the ground would not cover it. An end that is not
- * known, out of view in most cases, goes on level.
+ * known, out of view in most cases, goes on level. A bridge that begins at its mouth does so on the ground as well: the
+ * deck leads right into the portal.
  */
-export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Recall = () => undefined, ways: Road[] = []): Tunnel[] {
+export function buildTunnels(
+  pieces: TunnelPiece[],
+  ground: Ground,
+  recall: Recall = () => undefined,
+  ways: Road[] = [],
+  bridges: { points: Point[]; kind: BridgeKind }[] = [],
+): Tunnel[] {
   const { nodes, lines } = join(pieces);
   const tips = new Grid<{ p: Point; family?: string }>(SNAP_M * 2);
   if (lines.length) for (const { points, family } of ways) for (const p of [points[0], points[points.length - 1]]) tips.add(...p, { p, family });
+  const heads = new Grid<{ p: Point; family: string }>(SIGHT);
+  if (lines.length)
+    for (const { points, kind } of bridges) for (const p of [points[0], points[points.length - 1]]) heads.add(...p, { p, family: familyOf(kind) });
+  /** Ends at that of one bridge, which is on the ground there. At a junction of bridges the decks may be higher. */
+  const atBridge = nodes.map(({ point, family, lines }) => {
+    const meets = (p: Point) => distance(p, point) < SNAP_M;
+    if (lines.size !== 1 || !heads.near(...point).some((t) => t.family === family && meets(t.p))) return false;
+    const touches = (points: Point[]) => points.some((p, i) => i > 0 && closest(point, points[i - 1], p).d < SNAP_M);
+    return bridges.filter(({ points, kind }) => familyOf(kind) === family && touches(points)).length === 1;
+  });
   const isPortal = nodes.map(
-    ({ point, family, lines, open }) => lines.size === 1 && !open && tips.near(...point).some((t) => t.family === family && distance(t.p, point) < SNAP_M),
+    ({ point, family, lines, open }, n) =>
+      lines.size === 1 && !open && (atBridge[n] || tips.near(...point).some((t) => t.family === family && distance(t.p, point) < SNAP_M)),
   );
   /** How far (m) a portal stands in front of the tunnel's end. */
   const moved = new Map<number, number>();
@@ -122,8 +145,15 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       const [at, from] = end ? [points[points.length - 1], points[points.length - 2]] : points;
       const d = distance(from, at) || 1;
       const out = (s: number): Point => [at[0] + ((at[0] - from[0]) / d) * s, at[1] + ((at[1] - from[1]) / d) * s];
+      // The deck of a bridge goes on over the ground, if need be up to the mouth: in front of that the portal would be below it.
+      let room = FOOT_M;
+      for (const { p, family } of heads.near(...at)) {
+        const gap = distance(p, at);
+        const ahead = (p[0] - at[0]) * (at[0] - from[0]) + (p[1] - at[1]) * (at[1] - from[1]);
+        if (family === nodes[n].family && (gap < SNAP_M || ahead > AHEAD * gap * d)) room = Math.min(room, gap - SIGHT);
+      }
       let s = 0;
-      while (s < FOOT_M && (ground(...out(s)) ?? 0) - (ground(...out(s + COVER_STEP)) ?? 1e4) > FOOT_CLIMB * COVER_STEP) s += COVER_STEP;
+      while (s < room && (ground(...out(s)) ?? 0) - (ground(...out(s + COVER_STEP)) ?? 1e4) > FOOT_CLIMB * COVER_STEP) s += COVER_STEP;
       moved.set(n, s);
       if (!s) return;
       const foot = out(s);
@@ -197,7 +227,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       const portal = portalOf(
         k ? [...along].reverse().map((s) => ({ ...s, at: along[last].at - s.at })) : along,
         PORTAL_HEIGHTS[line.kind] + 1,
-        (moved.get(line.nodes[k]) ?? 0) + widthOf(line) / 2,
+        atBridge[line.nodes[k]] ? 0 : (moved.get(line.nodes[k]) ?? 0) + widthOf(line) / 2,
         ground,
       );
       return portal ? [portal] : [];
@@ -216,7 +246,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
 
 /**
  * The stations of a tunnel from its start to where the ground is `cover` above it. The line of the style goes on over the
- * terrain for `line` metres with its round cap: the roof stays above that.
+ * terrain for `line` metres with its round cap, not at a bridge: the roof stays above that.
  */
 function portalOf(stations: TunnelStation[], cover: number, line: number, ground: Ground): Portal | undefined {
   const out: Portal = [];
@@ -228,9 +258,14 @@ function portalOf(stations: TunnelStation[], cover: number, line: number, ground
     const s = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, at, base: a.base + (b.base - a.base) * t };
     const g = ground(s.x, s.y);
     if (g === undefined) return undefined;
-    const overLine = at < line + COVER_STEP;
+    const overLine = line > 0 && at < line + COVER_STEP;
     out.push({ ...s, roof: overLine ? Math.max(cover, g - s.base + 0.5) : cover });
-    if (!overLine && g > s.base + cover) return out;
+    if (overLine || g <= s.base + cover) continue;
+    if (line) return out;
+    // Out over the end of the deck, so that the dark begins where the ground does: a cliff would bury it.
+    const [first, last] = [out[0], s];
+    const d = Math.hypot(last.x - first.x, last.y - first.y) || 1;
+    return [{ ...first, x: first.x - ((last.x - first.x) / d) * RECESS_M, y: first.y - ((last.y - first.y) / d) * RECESS_M, at: -RECESS_M }, ...out];
   }
   return undefined;
 }

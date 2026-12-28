@@ -141,7 +141,8 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
     const top = bank(i);
     if (top > i) i = k = top;
   }
-  return k * STEP;
+  // At the end of the way all of it: where that is the mouth of a tunnel in a cliff, two metres short would be a step.
+  return k === last ? start : k * STEP;
 }
 
 /**
