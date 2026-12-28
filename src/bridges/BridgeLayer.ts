@@ -21,10 +21,12 @@ import {
   DECK_PARTS,
   farZoom,
   kindOf,
+  partColors,
   PLATFORM_FILTER,
   STAIRS_FILTER,
   STRUCTURE_AREA_FILTER,
   structureOf,
+  type BridgeColors,
   type BridgeKind,
   type BridgePart,
   type BridgePiece,
@@ -53,8 +55,8 @@ export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
   far?: () => boolean;
   kinds: readonly BridgeKind[];
-  colors?: Partial<Record<BridgePart, string>>;
-  /** The colour the style gives the areas of bridges, for the parts that `colors` does not name. */
+  colors?: BridgeColors;
+  /** The colour the style gives the areas of bridges, for what `colors` does not name. */
   areaColor?: BridgeAreaColor;
   /** The landmarks: a bridge that has a model gets no generic one. */
   landmarks?: LandmarkOptions;
@@ -68,7 +70,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     super(
       options.id,
       { ...options, tileZoom: farZoom(options.tileZoom) },
-      { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors, unlit: DECK_PARTS },
+      { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: partColors(options.colors), unlit: DECK_PARTS },
     );
     this.takeover = options.takeover;
     this.landmarks = options.landmarks;
@@ -88,8 +90,9 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const color = this.options.areaColor?.at(zoom, globalState);
     if (!color) return own;
     const colors = own.slice();
+    const set = partColors(this.options.colors);
     BRIDGE_PARTS.forEach((part, i) => {
-      if (part !== "steel" && !this.options.colors?.[part]) colors.set(color, i * 4);
+      if (part !== "steel" && !set[part]) colors.set(color, i * 4);
     });
     return colors;
   }
