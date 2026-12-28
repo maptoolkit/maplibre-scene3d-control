@@ -1,4 +1,4 @@
-import { closest, crossing, Grid, type Bridge } from "./network";
+import { closest, crossing, Grid, type Bridge, type Station } from "./network";
 import { typeOf, type Point } from "./types";
 
 /** A line of the tiles that carries symbols: a road with its arrows, a street's name, a route's shield. */
@@ -43,8 +43,8 @@ const COVERED_M = 1;
 /** So far (m) to both sides of a symbol nothing is to cover the deck, and in these steps it moves aside, up to half the way to the next one. */
 const CLEAR_M = 16;
 const ASIDE_M = 12;
-/** How often (m) one looks for that: no deck is narrower. */
-const PROBE_M = 3;
+/** How often (m) one looks for that. */
+const PROBE_M = 4;
 /** A street's name gives way to a deck across it as soon as that is so wide (px). */
 const ACROSS_PX = 8;
 /** Symbols lie this far (m) above the deck. */
@@ -77,8 +77,12 @@ interface Stretch {
   to: number;
 }
 
-/** Where on a bridge which lines run along it. Equal lines one behind the other are one. */
-function stretches(bridge: Bridge, segments: Grid<{ a: Point; b: Point; line: LabelLine; key: number }>): Stretch[] {
+/** Where on a bridge which lines run along it. Equal lines one behind the other are one. `across` gets where the name of another one crosses it. */
+function stretches(
+  bridge: Bridge,
+  segments: Grid<{ a: Point; b: Point; line: LabelLine; key: number }>,
+  across: (from: Station, to: Station, t: number) => void,
+): Stretch[] {
   const { stations } = bridge;
   const type = typeOf(bridge.kind);
   const open = new Map<number, Stretch>();
@@ -88,13 +92,24 @@ function stretches(bridge: Bridge, segments: Grid<{ a: Point; b: Point; line: La
     const [dx, dy] = [e.x - s.x, e.y - s.y];
     const d = Math.hypot(dx, dy);
     if (!d) continue;
+    const [p, q]: Point[] = [
+      [s.x, s.y],
+      [e.x, e.y],
+    ];
     const middle: Point = [(s.x + e.x) / 2, (s.y + e.y) / 2];
     for (const { a, b, line, key } of segments.near(...middle)) {
       const own = line.properties.type;
       // Routes have no type and run on roads and paths alike.
-      if (own !== undefined && own !== type) continue;
+      const isOwn = own === undefined || own === type;
+      // The cheap question first: hardly any crosses here.
+      const t = line.name ? crossing(a, b, p, q) : undefined;
+      if (!isOwn && t === undefined) continue;
       const cos = ((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / (d * Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
-      if (Math.abs(cos) < ALONG || closest(middle, a, b).d > ON_LINE_M) continue;
+      if (Math.abs(cos) < ALONG) {
+        if (t !== undefined && (t < 1 || i === stations.length - 1)) across(s, e, t);
+        continue;
+      }
+      if (!isOwn || closest(middle, a, b).d > ON_LINE_M) continue;
       const id = key * 2 + +(cos < 0);
       const last = open.get(id);
       if (last && last.to >= i - 1) last.to = i;
@@ -148,6 +163,13 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
     }
   }
 
+  const block = (p: Point, height: number, zoom: number) =>
+    features.push({
+      type: "Feature",
+      properties: { [LABEL_SOURCE]: BLOCKER, [LABEL_HEIGHT]: Math.round(height * 10) / 10, [LABEL_ZOOM]: zoom },
+      geometry: { type: "Point", coordinates: lngLat(p) },
+    });
+
   const decks = new Grid<{ bridge: Bridge; i: number }>(24);
   for (const bridge of bridges)
     for (let i = 1; i < bridge.stations.length; i++) {
@@ -161,14 +183,15 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
       // The cheap question first: most are not higher.
       if (stations === own.stations || Math.max(a.base + a.camber, b.base + b.camber) < height + COVERED_M) return false;
       const { t, d } = closest(p, [a.x, a.y], [b.x, b.y]);
-      return d < width / 2 && a.base + a.camber + (b.base + b.camber - a.base - a.camber) * t > height + COVERED_M;
+      return d < width / 2 + 0.5 && a.base + a.camber + (b.base + b.camber - a.base - a.camber) * t > height + COVERED_M;
     });
 
   for (const bridge of bridges) {
     const { stations } = bridge;
-    /** The point of the deck this far from its start. */
+    /** The point of the deck this far from its start; the places asked for are mostly close to the last one. */
+    let i = 1;
     const deck = (at: number) => {
-      let i = 1;
+      while (i > 1 && stations[i - 1].at >= at) i--;
       while (i < stations.length - 1 && stations[i].at < at) i++;
       const [a, b] = [stations[i - 1], stations[i]];
       const t = Math.min(1, Math.max(0, (at - a.at) / (b.at - a.at || 1)));
@@ -197,8 +220,14 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
       }
       return true;
     };
+    // The name of a street on the ground, also where the deck is too low for the blockers along it.
+    const blockName = (s: Station, e: Station, t: number) => {
+      const zoom = Math.ceil(Math.log2(metres(ACROSS_PX, 0) / bridge.width));
+      const height = (s.ground + (e.ground - s.ground) * t) * exaggeration;
+      block([s.x + (e.x - s.x) * t, s.y + (e.y - s.y) * t], height, Math.min(DENSEST_ZOOM, Math.max(1, zoom)));
+    };
     let labelled = false;
-    for (const { line, reversed, from, to } of stretches(bridge, segments)) {
+    for (const { line, reversed, from, to } of stretches(bridge, segments, blockName)) {
       labelled = true;
       const [start, end] = [stations[from].at, stations[to].at];
       const add = (what: string, at: number, reach: number, zoom: number) => {
@@ -243,40 +272,8 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
     for (let k = 1; k * gap < bridge.length; k++) {
       const { p, height, ground } = deck(k * gap);
       if (height - ground < BLOCKED_ABOVE_M) continue;
-      for (const h of [height, ground])
-        features.push({
-          type: "Feature",
-          properties: { [LABEL_SOURCE]: BLOCKER, [LABEL_HEIGHT]: Math.round(h * 10) / 10, [LABEL_ZOOM]: DENSEST_ZOOM - 1 - halvings(k) },
-          geometry: { type: "Point", coordinates: lngLat(p) },
-        });
+      for (const h of [height, ground]) block(p, h, DENSEST_ZOOM - 1 - halvings(k));
     }
   }
-  blockAcross();
   return { type: "FeatureCollection", features };
-
-  /** The names of streets on the ground, where a deck lies across them: that may be too low for the blockers along it. */
-  function blockAcross() {
-    for (const bridge of bridges)
-      for (let i = 1; i < bridge.stations.length; i++) {
-        const [s, e] = [bridge.stations[i - 1], bridge.stations[i]];
-        for (const { a, b, line } of segments.near((s.x + e.x) / 2, (s.y + e.y) / 2)) {
-          if (!line.name) continue;
-          const t = crossing(a, b, [s.x, s.y], [e.x, e.y]);
-          if (t === undefined || (t >= 1 && i < bridge.stations.length - 1)) continue;
-          const [dx, dy] = [e.x - s.x, e.y - s.y];
-          const cos = ((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / (Math.hypot(dx, dy) * Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
-          if (Math.abs(cos) > ALONG) continue;
-          const ground = (s.ground + (e.ground - s.ground) * t) * exaggeration;
-          features.push({
-            type: "Feature",
-            properties: {
-              [LABEL_SOURCE]: BLOCKER,
-              [LABEL_HEIGHT]: Math.round(ground * 10) / 10,
-              [LABEL_ZOOM]: Math.min(DENSEST_ZOOM, Math.max(1, Math.ceil(Math.log2(metres(ACROSS_PX, 0) / bridge.width)))),
-            },
-            geometry: { type: "Point", coordinates: lngLat([s.x + dx * t, s.y + dy * t]) },
-          });
-        }
-      }
-  }
 }
