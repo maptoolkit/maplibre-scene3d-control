@@ -23,6 +23,7 @@ import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX
 import { GroundLines } from "./groundLines";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
+import { BridgeAreaColor } from "./bridges/deckColor";
 import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeKind, type BridgePart } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
@@ -142,8 +143,9 @@ export interface Scene3dManifest {
      */
     tile_zoom?: number;
     /**
-     * CSS colours that replace the defaults, which match the Summer style. Tracks and paths are the style's own lines on
-     * the deck; `rail`, the colour of the rails until 0.11, is no longer read.
+     * CSS colours that replace the defaults: that of the style's layer `road_bridge_area`, as it looks on the flat map,
+     * and a grey for `steel`. Tracks and paths are the style's own lines on the deck; `rail`, the colour of the rails
+     * until 0.11, is no longer read.
      */
     colors?: Partial<Record<BridgePart | "rail", string>>;
   };
@@ -398,6 +400,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private styleLines = new Map<string, { key: string; lines: StyleLines }>();
   /** Whether the style may have changed since they were read. */
   private staleLines = new Set<string>();
+  private areaColor?: BridgeAreaColor;
   /** Stops waiting for the buildings source (see adjustOnceBuildingsLoad). */
   private stopWaiting?: () => void;
   /** The scene last read from the style or override (also an unsupported one), and as JSON; null for none. */
@@ -555,6 +558,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   };
 
   private onStyleData = () => {
+    this.areaColor?.changed();
     for (const name of this.styleLines.keys()) this.staleLines.add(name);
     this.syncWithStyle();
   };
@@ -875,6 +879,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           lines: this.linesOf(options),
           models: bridges_3d.models,
           colors: bridges_3d.colors,
+          areaColor: (this.areaColor = new BridgeAreaColor(this.map!)),
         });
       });
     }

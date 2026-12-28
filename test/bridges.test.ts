@@ -811,7 +811,7 @@ describe("buildMesh", () => {
     });
 
     it("is joined to the road by a slab under its surface", () => {
-      const inGap = (half: number) => mesh(7, half).filter(({ y, part, offset }) => part === "structure" && offset > 0 && y > 1 && y < half - 0.5);
+      const inGap = (half: number) => mesh(7, half).filter(({ y, part, offset }) => part === "path" && offset > 0 && y > 1 && y < half - 0.5);
       expect(inGap(2.5).length).toBeGreaterThan(0);
     });
   });

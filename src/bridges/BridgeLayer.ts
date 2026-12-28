@@ -4,6 +4,7 @@ import { overhangs } from "../groundLines";
 import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { looksAlong, type Look } from "../styleLines";
+import type { BridgeAreaColor } from "./deckColor";
 import { BRIDGE_PARTS, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
@@ -14,6 +15,7 @@ import {
   BRIDGE_COLORS,
   bridgeAreaFilter,
   bridgeFilter,
+  DECK_PARTS,
   farZoom,
   kindOf,
   STAIRS_FILTER,
@@ -42,6 +44,8 @@ export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: Partial<Record<BridgePart, string>>;
+  /** The colour the style gives the areas of bridges, for the parts that `colors` does not name. */
+  areaColor?: BridgeAreaColor;
   /** The landmarks: a bridge that has a model gets no generic one. */
   landmarks?: LandmarkOptions;
   /** Gets the ways on the ground that decks take over beyond their bridges. */
@@ -51,7 +55,11 @@ export interface BridgeLayerOptions extends TileOptions, LabelOptions {
 /** Draws the bridges of a vector source's roads as generic 3D bridges over the map's terrain. */
 export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   constructor(private readonly options: BridgeLayerOptions) {
-    super(options.id, { ...options, tileZoom: farZoom(options.tileZoom) }, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
+    super(
+      options.id,
+      { ...options, tileZoom: farZoom(options.tileZoom) },
+      { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors, unlit: DECK_PARTS },
+    );
     this.takeover = options.takeover;
     this.landmarks = options.landmarks;
   }
@@ -64,6 +72,17 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   private widened = { key: "", by: new Float32Array(WIDTHS_MAX) };
   /** ... of the mesh that is being built. */
   private built: typeof this.widths = [];
+
+  /** The decks, and what carries them, in the colour of the bridges on the flat map. */
+  protected recolor(own: Float32Array, zoom: number, globalState: Record<string, unknown>) {
+    const color = this.options.areaColor?.at(zoom, globalState);
+    if (!color) return own;
+    const colors = own.slice();
+    BRIDGE_PARTS.forEach((part, i) => {
+      if (part !== "steel" && !this.options.colors?.[part]) colors.set(color, i * 4);
+    });
+    return colors;
+  }
 
   protected drawn() {
     this.widths = this.built;
