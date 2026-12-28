@@ -25,7 +25,7 @@ import { GroundLines } from "./groundLines";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BridgeAreaColor } from "./bridges/deckColor";
-import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeKind, type BridgePart } from "./bridges/types";
+import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeColors, type BridgeKind } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -145,10 +145,10 @@ export interface Scene3dManifest {
     tile_zoom?: number;
     /**
      * CSS colours that replace the defaults: that of the style's layer `road_bridge_area`, as it looks on the flat map,
-     * and a grey for `steel`. Tracks and paths are the style's own lines on the deck; `rail`, the colour of the rails
-     * until 0.11, is no longer read.
+     * and a grey for `steel`. `deck` is one for the decks of all kinds; those per kind (`motorway`, `ramp`, `ballast`,
+     * `path`, `rail`), which styles still bring, are no longer read.
      */
-    colors?: Partial<Record<BridgePart | "rail", string>>;
+    colors?: BridgeColors & Partial<Record<"motorway" | "ramp" | "ballast" | "path" | "rail", string>>;
   };
   /**
    * The style's aerial lifts in 3D while the map has terrain, instead of their lines on the ground: ropes on pylons with

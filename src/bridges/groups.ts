@@ -78,7 +78,8 @@ function awaysOf(bridges: Bridge[], ends: [number, number][]): Map<Bridge, [star
 export const levelOf = (layer: number) => layer || 1;
 
 /** Whether both stations lie in one outline. */
-export const sharesOutline = (a: Station, b: Station) => !!a.outlines && !!b.outlines && a.outlines.some((id) => b.outlines!.includes(id));
+export const sharesOutline = (a: Pick<Station, "outlines">, b: Pick<Station, "outlines">) =>
+  !!a.outlines && !!b.outlines && a.outlines.some((id) => b.outlines!.includes(id));
 
 /**
  * Ways side by side on one bridge, such as a road with a railway and a footway, which OSM maps as a bridge each: all of

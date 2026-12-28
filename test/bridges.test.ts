@@ -778,6 +778,37 @@ describe("buildMesh", () => {
     expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
   });
 
+  it("keeps the parapet where a branch begins on the deck, and where a way ends at it", () => {
+    const along = (points: Point[], extra: Partial<BridgePiece> = {}) => piece(points, { kind: "railway", ...extra });
+    const track = along([[0, 0], [400, 0]]); // prettier-ignore
+    const branch = along([[150, 0], [230, 4], [310, 14], [400, 30]]); // prettier-ignore
+    const path = piece([[60, -20], [60, 0]], { kind: "path" }); // prettier-ignore
+    const kept = (y: number, from: number, to: number) =>
+      vertices(buildMesh(buildBridges([track, branch, path], valley))).filter(
+        (v) => v.offset > 0.7 && v.y * y > 0 && Math.abs(v.y - y) < 0.3 && v.x > from && v.x < to,
+      );
+    /** The longest stretch without. */
+    const longest = (y: number, from: number, to: number) => {
+      const at = [from, ...kept(y, from, to).map(({ x }) => x), to].sort((a, b) => a - b);
+      return Math.max(...at.map((x, i) => (i ? x - at[i - 1] : 0)));
+    };
+    expect(longest(-3, 20, 380)).toBeLessThan(10);
+    expect(longest(3, 20, 158)).toBeLessThan(10);
+    // Nothing between the two where they part.
+    expect(kept(3, 200, 225)).toEqual([]);
+  });
+
+  it("puts no parapet of a path on the ground across a road there", () => {
+    const flat = (x: number) => (x > 0 && x < 60 ? 97 : 100);
+    const bridges = buildBridges([piece([[0, 0], [100, 0]], { kind: "path" })], flat); // prettier-ignore
+    const road: Road = { points: [[62, 4], [140, 4]], width: 10, family: "road" }; // prettier-ignore
+    const parapets = (roads: Road[], y: number) =>
+      vertices(buildMesh(bridges, roads)).filter((v) => v.offset > 0.9 && v.x > 80 && Math.abs(v.y - y) < 0.4).length;
+    expect(parapets([], 1.5)).toBeGreaterThan(0);
+    expect(parapets([road], 1.5)).toBe(0);
+    expect(parapets([road], -1.5)).toBeGreaterThan(0);
+  });
+
   describe("a sidewalk beside a road", () => {
     const line = (y: number, extra: Partial<BridgePiece>) =>
       piece(
@@ -962,6 +993,92 @@ describe("approaches", () => {
       const b = over(cutting, fork([-200, 0], { ramp: 1 }), fork([-200, 40], {}));
       expect(b.approach[0]).toBeGreaterThan(8);
       expect(start(b).y).toBeCloseTo(-start(b).x * 0.2);
+    });
+
+    it("goes on along a path where a small road ends, but no farther than that", () => {
+      const path: Road = { ...before, width: 0, family: "path" };
+      const small = (kind: BridgePiece["kind"], ground = cutting) => buildBridges([{ ...bridge, kind }], ground, undefined, [path])[0];
+      expect(start(small("service")).base).toBeCloseTo(100, 0);
+      expect(small("service").approach[0]).toBeLessThan(30);
+      expect(small("motorway").approach[0]).toBe(0);
+      expect(small("service", () => 95).approach[0]).toBe(0);
+    });
+
+    it("does not end in an underpass farther on, but behind it, or before it where the way ahead has not loaded", () => {
+      const pit = (x: number) => (x < -27 && x > -51 ? 94 : 100);
+      const b = over(pit, before);
+      expect(start(b).base).toBeCloseTo(100, 0);
+      expect(b.approach[0]).toBeGreaterThan(50);
+      const cut = over(
+        pit,
+        road([
+          [-40, 0],
+          [0, 0],
+        ]),
+      );
+      expect(start(cut).base).toBeCloseTo(100, 0);
+      expect(cut.approach[0]).toBeCloseTo(26, 0);
+    });
+
+    it("stops before a road that crosses, unless the bank behind it is higher than a kerb", () => {
+      const cross = road([
+        [-20, -50],
+        [-20, 50],
+      ]);
+      const bank = (height: number) => (x: number) => 100 - height + height * Math.min(1, Math.max(0, (-x - 6) / 14));
+      expect(over(bank(0.8), before, cross).approach[0]).toBeCloseTo(9);
+      expect(over(bank(2.5), before, cross).approach[0]).toBeGreaterThan(15);
+    });
+
+    it("ends a link road where it runs into its main road", () => {
+      const ramp = { ...bridge, ramp: true };
+      const link = road(
+        [
+          [0, 0],
+          [-60, 0],
+        ],
+        { width: 7, look: { properties: { type: "motorway", ramp: 1 }, tileZoom: 15 } },
+      );
+      const main = road(
+        [
+          [40, 18],
+          [-60, 0],
+        ],
+        { look: { properties: { type: "motorway" }, tileZoom: 15 } },
+      );
+      const length = (...ways: Road[]) => buildBridges([ramp], () => 95, undefined, ways)[0].approach[0];
+      expect(length(link)).toBeGreaterThan(30);
+      expect(length(link, main)).toBeLessThan(length(link) - 5);
+    });
+
+    it("ends the tracks in a road with the bridge of the road", () => {
+      const track = piece(
+        [
+          [0, 2],
+          [400, 2],
+        ],
+        { kind: "tram" },
+      );
+      const rails = road(
+        [
+          [0, 2],
+          [-200, 2],
+        ],
+        { width: 5, family: "track" },
+      );
+      const fork = [
+        road([
+          [0, 0],
+          [-100, 10],
+        ]),
+        road([
+          [0, 0],
+          [-100, -10],
+        ]),
+      ];
+      const tram = (...ways: Road[]) => buildBridges([bridge, track], () => 95, undefined, [rails, ...ways]).find(({ kind }) => kind === "tram")!;
+      expect(tram(before).approach[0]).toBeGreaterThan(20);
+      expect(tram(...fork).approach[0]).toBe(0);
     });
 
     it("leaves a road that slopes down to its bridge alone", () => {

@@ -39,3 +39,32 @@ describe("MeshLayer", () => {
     expect(rebuild).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("the stairs of a footbridge", () => {
+  /** Lengths in metres stand for degrees. */
+  const feature = (id: number, properties: object, ...coordinates: [number, number][]) => ({ id, properties, geometry: { type: "LineString", coordinates } });
+  const deck = feature(1, { type: "path", subtype: "footway", crossing: "bridge", layer: 1 }, [0, 0], [30, 0], [60, 0]);
+  const stairs = (...points: [number, number][]) => feature(2, { type: "steps", subtype: "steps" }, ...points);
+  const found = (flight: ReturnType<typeof stairs>) => {
+    const map = {
+      getZoom: () => 17,
+      getSource: () => ({}),
+      querySourceFeatures: (_: string, { filter }: { filter: unknown }) => {
+        const text = JSON.stringify(filter);
+        return text.includes("indoor") ? [flight] : text.includes("bridge") && !text.includes("Polygon") && !text.includes("platform") ? [deck] : [];
+      },
+    };
+    const layer = new BridgeLayer({ id: "b", source: "mtk", sourceLayer: "road", tileZoom: 15, kinds: ["path", "steps"] });
+    const same = <T>(p: T) => p;
+    const pieces = (layer as unknown as { pieces: (scope: object) => { kind: string }[] }).pieces({ map, toLocal: same, fromMercator: same, toMercator: same });
+    return pieces.filter(({ kind }) => kind === "steps").length;
+  };
+
+  it("lead up to its ends, and to its middle where they share a point with it", () => {
+    expect(found(stairs([60, 0], [70, 5]))).toBe(1);
+    expect(found(stairs([30, 0], [35, -20]))).toBe(1);
+    // Below it.
+    expect(found(stairs([30, 1], [35, -20]))).toBe(0);
+    expect(found(stairs([15, 0], [35, -20]))).toBe(0);
+  });
+});
