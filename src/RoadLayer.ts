@@ -2,9 +2,10 @@ import type { FilterSpecification } from "maplibre-gl";
 import { linesOf, MeshLayer, type Cutter, type Piece, type Scope, type TileFeature } from "./MeshLayer";
 import { SIGHT } from "./bridges/approaches";
 import { cutter, type GroundCut } from "./groundLines";
+import type { Steps } from "./mesh";
 import type { DeckCourse } from "./appLines/onDecks";
 import type { Look, RibbonPoint } from "./styleLines";
-import { deckLabels, type DeckLabels, type LabelLine } from "./bridges/labels";
+import { deckLabelSteps, type DeckLabels, type LabelLine } from "./bridges/labels";
 import { familyOf, type Bridge } from "./bridges/network";
 import { BRIDGE_PROFILES, kindOf, RAMP_WIDTH, ROAD_WIDTHS, type BridgeKind, type BridgePiece, type Ground, type Point, type Road } from "./bridges/types";
 import { DECK_LAYER, Decks, decksOf, MODEL_ZOOM, ON_LANDMARK, onDecks, onModel, type LandmarkOptions } from "./landmarks/decks";
@@ -270,7 +271,7 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   }
 
   /** The arrows, names and shields that belong on the decks. */
-  protected label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope, { labelLayer, onLabels }: LabelOptions) {
+  protected *label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope, { labelLayer, onLabels }: LabelOptions): Steps<void> {
     if (!labelLayer || !onLabels) return;
     const { sourceLayer } = this.tiles;
     const cut = this.cutter(scope);
@@ -281,7 +282,8 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
         const { name, ref } = properties;
         for (const { points } of cut(feature)) lines.push({ points, properties, sourceLayer: labelLayer, name: !!name, symbols: !!ref });
       }
+    yield;
     const { map, toLngLat } = scope;
-    onLabels(deckLabels(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
+    onLabels(yield* deckLabelSteps(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
   }
 }
