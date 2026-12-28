@@ -104,7 +104,30 @@ function heightIn({ stride, unpack: [r, g, b, shift], data }: DemData, x: number
   return at(i) * (1 - tx) * (1 - ty) + at(i + 1) * tx * (1 - ty) + at(i + stride) * (1 - tx) * ty + at(i + stride + 1) * tx * ty;
 }
 
-type Sampler = (x: number, y: number) => number;
+/** The heights of one tile of the terrain, which may lie in a coarser tile of heights. */
+class Sampler {
+  private readonly scale: number;
+  private readonly x: number;
+  private readonly y: number;
+  constructor(
+    tile: { z: number; x: number; y: number },
+    z: number,
+    private readonly data: DemData,
+  ) {
+    const dim = data.stride - 2 * DEM_BORDER;
+    const n = 2 ** (tile.z - z);
+    this.scale = dim / (EXTENT * n);
+    this.x = ((tile.x % n) / n) * dim - 0.5;
+    this.y = ((tile.y % n) / n) * dim - 0.5;
+  }
+
+  /** At a place from 0 to 1 in the tile. */
+  heightAt(x: number, y: number): number {
+    const px = Math.min(x * EXTENT, MAX_TILE_COORD);
+    const py = Math.min(y * EXTENT, MAX_TILE_COORD);
+    return heightIn(this.data, px * this.scale + this.x, py * this.scale + this.y);
+  }
+}
 
 /** What the layers ask a map for while they build, answered from a view of it. */
 export class MirrorMap {
@@ -119,16 +142,7 @@ export class MirrorMap {
     private readonly filters: Map<string, Filter>,
   ) {
     const { terrain } = view;
-    const sampler = (tile: { z: number; x: number; y: number }, dem: DemView): Sampler => {
-      const data = dems.get(dem.data)!;
-      const dim = data.stride - 2 * DEM_BORDER;
-      const dz = tile.z - dem.z;
-      const n = 2 ** dz;
-      const scale = dim / (EXTENT * n);
-      const x0 = ((tile.x % n) / n) * dim - 0.5;
-      const y0 = ((tile.y % n) / n) * dim - 0.5;
-      return (x, y) => heightIn(data, x * scale + x0, y * scale + y0);
-    };
+    const sampler = (tile: { z: number; x: number; y: number }, dem: DemView) => new Sampler(tile, dem.z, dems.get(dem.data)!);
     if (terrain) {
       for (const [key, tile, dem] of terrain.drawn) this.drawn.set(key, dem && sampler(tile, dem));
       for (const [key, dem] of terrain.others) {
@@ -149,7 +163,7 @@ export class MirrorMap {
       const [tx, ty] = [Math.floor(sx), Math.floor(sy)];
       const sampler = this.drawn.get(`${wrap}/${z}/${tx}/${ty}`);
       if (sampler === undefined) continue;
-      return sampler ? sampler(Math.min((sx - tx) * EXTENT, MAX_TILE_COORD), Math.min((sy - ty) * EXTENT, MAX_TILE_COORD)) * scale : undefined;
+      return sampler ? sampler.heightAt(sx - tx, sy - ty) * scale : undefined;
     }
     return undefined;
   }
@@ -166,7 +180,7 @@ export class MirrorMap {
     const [sx, sy] = [(x - Math.floor(x)) * n, y * n];
     const [tx, ty] = [Math.floor(sx), Math.floor(sy)];
     const sampler = this.others.get(`${z}/${tx}/${ty}`);
-    return sampler ? sampler(Math.min((sx - tx) * EXTENT, MAX_TILE_COORD), Math.min((sy - ty) * EXTENT, MAX_TILE_COORD)) * terrain.scale : 0;
+    return sampler ? sampler.heightAt(sx - tx, sy - ty) * terrain.scale : 0;
   }
 
   getSource(id: string) {
