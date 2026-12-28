@@ -213,4 +213,17 @@ describe("the heights of bridges", () => {
     const [over, under] = (["trunk", "path"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
     expect(deckAt(over, 60, 0) - deckAt(under, 60, 0)).toBeGreaterThan(4.5);
   });
+
+  it("keep tracks apart that a tile cuts side by side", () => {
+    const track = (x: number, from: number, to: number) =>
+      piece(
+        [
+          [x, from],
+          [x, to],
+        ],
+        { kind: "light_rail", layer: 1 },
+      );
+    const bridges = buildBridges([track(0, 0, 60), track(1, 0, 60), track(0, -60, 0), track(1, -60, 0)], flat);
+    expect(bridges.map(({ length }) => Math.round(length))).toEqual([120, 120]);
+  });
 });

@@ -1,5 +1,5 @@
 import { closest, crossing, distance, familyOf, Grid, SNAP_M, type Family } from "./network";
-import type { BridgeKind, Ground, Point, Road } from "./types";
+import { kindOf, type BridgeKind, type Ground, type Point, type Road } from "./types";
 
 /** A bridge goes on past its ends by this share of its length, within these limits (m). */
 const SHARE = 0.08;
@@ -44,6 +44,8 @@ export interface FreeEnd {
   at: Point;
   from: Point;
   kind: BridgeKind;
+  /** Whether it is a link road. */
+  ramp?: boolean;
   /** Of the bridge. */
   length: number;
   /** How far (m) it goes on at least, if there is room: it has to come down from its end. */
@@ -160,8 +162,10 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
   ends.forEach(({ at }, i) => row.add(...at, i));
 
   /** The way ahead as far as one looks, and how much of it is free (m): up to the next junction. */
-  const walk = ({ at, from, kind }: FreeEnd, sight: number): { line: Point[]; free: number } => {
+  const walk = ({ at, from, kind, ramp }: FreeEnd, sight: number): { line: Point[]; free: number } => {
     const family: Family = familyOf(kind);
+    /** At a fork the road goes on as what it is, however straight a link road leaves it. */
+    const isSame = ({ look }: Road) => !!look && kindOf(look.properties, [kind]) === kind && (look.properties.ramp === 1) === !!ramp;
     const line: Point[] = [at];
     const chain = new Set<Road>();
     let dir = unit(from, at);
@@ -185,9 +189,10 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
         .map(({ way, atStart }) => {
           const points = atStart ? way.points : [...way.points].reverse();
           const ahead = points.length > 1 ? unit(points[0], points[1]) : dir;
-          return { way, points, turn: ahead[0] * dir[0] + ahead[1] * dir[1] };
+          const turn = ahead[0] * dir[0] + ahead[1] * dir[1];
+          return { way, points, turn, same: turn >= STRAIGHT_ON && isSame(way) };
         })
-        .sort((a, b) => b.turn - a.turn)[0];
+        .sort((a, b) => +b.same - +a.same || b.turn - a.turn)[0];
       const goesOn = onward && onward.turn >= (isJunction ? STRAIGHT_ON : AHEAD);
       if (isJunction || !goesOn) free ??= length;
       if (!goesOn) break;
