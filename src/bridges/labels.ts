@@ -1,3 +1,4 @@
+import { finish, type Steps } from "../mesh";
 import { closest, crossing, Grid, type Bridge, type Station } from "./network";
 import { typeOf, type Point } from "./types";
 
@@ -45,6 +46,8 @@ const CLEAR_M = 16;
 const ASIDE_M = 12;
 /** How often (m) one looks for that. */
 const PROBE_M = 4;
+/** Bridges in one step. */
+const AT_ONCE = 64;
 /** A street's name gives way to a deck across it as soon as that is so wide (px). */
 const ACROSS_PX = 8;
 /** Symbols lie this far (m) above the deck. */
@@ -135,7 +138,12 @@ export interface LabelScope {
  * the deck's height there. And blockers along the decks and the ground below, points that take up room so that the
  * symbols the style puts there give way: a name's line in the tiles does not end at a bridge.
  */
-export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, exaggeration, lat }: LabelScope): DeckLabels {
+export function deckLabels(...input: Parameters<typeof deckLabelSteps>): DeckLabels {
+  return finish(deckLabelSteps(...input));
+}
+
+/** {@link deckLabels} in steps. */
+export function* deckLabelSteps(bridges: Bridge[], lines: LabelLine[], { toLngLat, exaggeration, lat }: LabelScope): Steps<DeckLabels> {
   const features: DeckLabels["features"] = [];
   const metres = (px: number, zoom: number) => metresOf(px, zoom, lat);
   const lngLat = (p: Point) => {
@@ -186,7 +194,8 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
       return d < width / 2 + 0.5 && a.base + a.camber + (b.base + b.camber - a.base - a.camber) * t > height + COVERED_M;
     });
 
-  for (const bridge of bridges) {
+  for (const [n, bridge] of bridges.entries()) {
+    if (n % AT_ONCE === 0) yield;
     const { stations } = bridge;
     /** The point of the deck this far from its start; the places asked for are mostly close to the last one. */
     let i = 1;

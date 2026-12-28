@@ -177,7 +177,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways, this.water(scope, SHIP_WATER), this.outlines(scope));
     this.remember(scope, bridges);
     yield;
-    this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
+    yield* this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
     yield;
     this.taken = overhangs(bridges, scope.map.getTerrain()?.exaggeration ?? 1).map((line) => line.map(scope.toMercator));
     const platforms = platformsBeside(this.platforms, bridges, ground);
