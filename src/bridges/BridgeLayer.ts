@@ -4,14 +4,18 @@ import { overhangs } from "../groundLines";
 import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { looksAlong, type Look } from "../styleLines";
+import type { BridgeAreaColor } from "./deckColor";
 import { BRIDGE_PARTS, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
+import { levelOf, type OutlinesAt } from "./groups";
 import { placeTowers, type KnownRun } from "./structures";
 import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import {
   BRIDGE_COLORS,
+  bridgeAreaFilter,
   bridgeFilter,
+  DECK_PARTS,
   farZoom,
   kindOf,
   STAIRS_FILTER,
@@ -27,12 +31,21 @@ import {
 
 /** How many stretches between towers the layer keeps in mind. */
 const KNOWN_MAX = 200;
+/** The types of water with ships. Lakes and lagoons have low bridges, however wide they are, and the sea has both kinds. */
+const SHIP_WATER = ["river", "harbour"];
+
+/** Size (m) of the cells in which it looks for outlines. */
+const OUTLINE_CELL = 100;
+/** Height (m) of the rows in which a polygon's edges are found. */
+const AREA_ROW = 8;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
   far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: Partial<Record<BridgePart, string>>;
+  /** The colour the style gives the areas of bridges, for the parts that `colors` does not name. */
+  areaColor?: BridgeAreaColor;
   /** The landmarks: a bridge that has a model gets no generic one. */
   landmarks?: LandmarkOptions;
   /** Gets the ways on the ground that decks take over beyond their bridges. */
@@ -42,7 +55,11 @@ export interface BridgeLayerOptions extends TileOptions, LabelOptions {
 /** Draws the bridges of a vector source's roads as generic 3D bridges over the map's terrain. */
 export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   constructor(private readonly options: BridgeLayerOptions) {
-    super(options.id, { ...options, tileZoom: farZoom(options.tileZoom) }, { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors });
+    super(
+      options.id,
+      { ...options, tileZoom: farZoom(options.tileZoom) },
+      { parts: BRIDGE_PARTS, defaults: BRIDGE_COLORS, colors: options.colors, unlit: DECK_PARTS },
+    );
     this.takeover = options.takeover;
     this.landmarks = options.landmarks;
   }
@@ -55,6 +72,17 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   private widened = { key: "", by: new Float32Array(WIDTHS_MAX) };
   /** ... of the mesh that is being built. */
   private built: typeof this.widths = [];
+
+  /** The decks, and what carries them, in the colour of the bridges on the flat map. */
+  protected recolor(own: Float32Array, zoom: number, globalState: Record<string, unknown>) {
+    const color = this.options.areaColor?.at(zoom, globalState);
+    if (!color) return own;
+    const colors = own.slice();
+    BRIDGE_PARTS.forEach((part, i) => {
+      if (part !== "steel" && !this.options.colors?.[part]) colors.set(color, i * 4);
+    });
+    return colors;
+  }
 
   protected drawn() {
     this.widths = this.built;
@@ -113,7 +141,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
     yield;
-    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways);
+    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways, this.water(scope, SHIP_WATER), this.outlines(scope));
     this.remember(scope, bridges);
     yield;
     this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
@@ -141,6 +169,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       ways.filter((way) => way.width > 0),
       (bridge) => spreads.get(bridge),
       this.towers(bridges, scope),
+      this.water(scope),
     );
   }
 
@@ -206,6 +235,32 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     return pieces;
   }
 
+  /** The outlines around a point. */
+  private outlines(scope: Scope): OutlinesAt {
+    const { kinds, tileZoom } = this.options;
+    const areas = new Grid<{ id: string | number; layer?: number; has: (p: Point) => boolean }>(OUTLINE_CELL);
+    if (kinds.length)
+      for (const { id, geometry, properties } of this.query(scope, bridgeAreaFilter(tileZoom, this.options.far?.() ?? true) as never)) {
+        // The parts of an outline in several tiles are one by their id.
+        if (id === undefined) continue;
+        const polygons: number[][][][] = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+        for (const rings of polygons) {
+          const area = { id, layer: properties?.layer as number | undefined, ...areaOf(rings.map((ring) => ring.map(scope.toLocal))) };
+          const [x0, y0, x1, y1] = area.box;
+          for (let x = x0; x < x1 + OUTLINE_CELL; x += OUTLINE_CELL)
+            for (let y = y0; y < y1 + OUTLINE_CELL; y += OUTLINE_CELL) areas.add(Math.min(x, x1), Math.min(y, y1), area);
+        }
+      }
+    const none: (string | number)[] = [];
+    return (x, y, layer) => {
+      let found = none;
+      const p: Point = [x, y];
+      for (const area of areas.near(x, y))
+        if (levelOf(area.layer ?? layer) === levelOf(layer) && !found.includes(area.id) && area.has(p)) found = [...found, area.id];
+      return found;
+    };
+  }
+
   /** How a way is built after the outline of its bridge, if most of it lies in one that tells. */
   private structureAreas(scope: Scope): (points: Point[], layer: number) => BridgeStructure | undefined {
     const areas = this.query(scope, STRUCTURE_AREA_FILTER).flatMap(({ geometry, properties }) => {
@@ -235,19 +290,33 @@ function along(points: Point[], share: number): Point {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 }
 
-/** Whether a point lies in a polygon. */
-function areaOf(rings: Point[][]): { has: (p: Point) => boolean } {
-  const [xs, ys] = [0, 1].map((k) => rings[0].map((p) => p[k]));
-  const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+/** Whether a point lies in a polygon. It is asked for many points: only the edges at the height of one count. */
+function areaOf(rings: Point[][]): { box: [number, number, number, number]; has: (p: Point) => boolean } {
+  const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of rings[0]) {
+    if (x < box[0]) box[0] = x;
+    if (y < box[1]) box[1] = y;
+    if (x > box[2]) box[2] = x;
+    if (y > box[3]) box[3] = y;
+  }
+  const row = (y: number) => Math.floor((y - box[1]) / AREA_ROW);
+  let rows: [a: Point, b: Point][][] | undefined;
+  const index = () => {
+    const out: [Point, Point][][] = Array.from({ length: row(box[3]) + 1 }, () => []);
+    for (const ring of rings)
+      for (let i = 1; i < ring.length; i++) {
+        const [a, b] = [ring[i - 1], ring[i]];
+        const to = Math.min(out.length - 1, row(Math.max(a[1], b[1])));
+        for (let r = Math.max(0, row(Math.min(a[1], b[1]))); r <= to; r++) out[r].push([a, b]);
+      }
+    return out;
+  };
   return {
+    box,
     has: ([x, y]) => {
       if (x < box[0] || x > box[2] || y < box[1] || y > box[3]) return false;
       let inside = false;
-      for (const ring of rings)
-        for (let i = 1; i < ring.length; i++) {
-          const [[ax, ay], [bx, by]] = [ring[i - 1], ring[i]];
-          if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) inside = !inside;
-        }
+      for (const [a, b] of (rows ??= index())[row(y)]) if (a[1] > y !== b[1] > y && x < a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0])) inside = !inside;
       return inside;
     },
   };

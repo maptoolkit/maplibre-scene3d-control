@@ -3,7 +3,7 @@ import type { FilterSpecification } from "maplibre-gl";
 /** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
 export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path" | "steel";
 
-/** How a bridge carries its deck. `viaduct`: arches where the bridge stands high enough, else like `girder`. */
+/** How a bridge carries its deck. `viaduct`: arches where the tiles call it one and it stands high enough, else like `girder`. */
 export type BridgeConstruction = "girder" | "viaduct";
 
 /** How a bridge is built, as far as the tiles tell (`structure`, from OSM's `bridge:structure` and `bridge`). */
@@ -195,13 +195,18 @@ export const STRUCTURE_AREA_FILTER = ["all", ["==", ["get", "type"], "bridge"], 
 /** Steps on the ground; those that end where a path's bridge does lead up to it. */
 export const STAIRS_FILTER = ["all", ["==", ["get", "type"], "steps"], ["!", ["has", "crossing"]], ["!", ["has", "indoor"]]] as unknown as FilterSpecification;
 
-/** `bridges_3d.colors`: CSS colours, the defaults match the Summer style and the landmarks' palette. */
+/** The parts that are the surface of a deck. The style's lines lie on them; they show beside and between these. */
+export const DECK_PARTS: readonly BridgePart[] = ["motorway", "ramp", "ballast", "path"];
+/** ... in a style without a layer for the areas of bridges, see `BridgeAreaColor`. */
+const DECK_COLOR = "hsl(45, 5%, 77%)";
+
+/** `bridges_3d.colors`: CSS colours. All but `steel` follow the style's layer for the areas of bridges, if it has one. */
 export const BRIDGE_COLORS: Record<BridgePart, string> = {
   structure: "#f0efeb",
-  motorway: "hsl(225, 35%, 65%)",
-  ramp: "hsl(225, 30%, 100%)",
-  ballast: "#d1ccc2",
-  path: "hsl(225, 15%, 85%)",
+  motorway: DECK_COLOR,
+  ramp: DECK_COLOR,
+  ballast: DECK_COLOR,
+  path: DECK_COLOR,
   steel: "#c3c5c9",
 };
 
@@ -221,6 +226,8 @@ export interface BridgePiece {
   tileZoom?: number;
   /** The height of the deck of a landmark that the start / the end joins. */
   meets?: [start: number | undefined, end: number | undefined];
+  /** Of stairs in several flights: the level stretches between them. */
+  landings?: Point[][];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */

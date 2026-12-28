@@ -149,6 +149,16 @@ describe("the mesh of a typed bridge", () => {
     expect(build(undefined, 200).some((v) => v.part === "steel")).toBe(false);
   });
 
+  it("stands a railway on round arches only where it is a viaduct, however high", () => {
+    const high = (x: number) => (x > 5 && x < 295 ? 0 : 60);
+    const rail = (structure?: BridgeStructure) => build(structure, 300, high, { kind: "railway" });
+    expect(rail()).toEqual(rail("beam"));
+    // Only the underside of an arch leans.
+    const leans = (all: ReturnType<typeof vertices>) => all.some(({ n: [x, , z] }) => Math.abs(x) > 0.05 && z < -0.5);
+    expect(leans(rail())).toBe(false);
+    expect(leans(rail("viaduct"))).toBe(true);
+  });
+
   it("gives decks side by side one pair of towers, outside all of them", () => {
     const pieces = [piece(line(0, 300, 0), "suspension"), piece(line(0, 300, 14), "suspension"), piece(line(300, 0, 20), "suspension", { kind: "path" })];
     const all = vertices(buildMesh(buildBridges(pieces, river(300))));

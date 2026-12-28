@@ -4,6 +4,7 @@ import { clipLine } from "../src/MeshLayer";
 import { BRIDGE_PARTS } from "../src/bridges/frames";
 import { buildMesh, meshSteps } from "../src/bridges/mesh";
 import { finish, VERTEX_FLOATS } from "../src/mesh";
+import { shipRoom } from "../src/bridges/fairways";
 import { bridgeSteps, buildBridges, Grid, rising } from "../src/bridges/network";
 import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
@@ -442,6 +443,71 @@ describe("buildBridges", () => {
     });
   });
 
+  describe("over water with ships", () => {
+    /** A river 300 m wide, 8 m below its banks, between x = 100 and 400. */
+    const banks = (x: number) => (x < 90 || x > 410 ? 108 : 100);
+    const river = ([x]: Point) => x > 100 && x < 400;
+    const build = (from: number, to: number, extra: Partial<BridgePiece> = {}, water = river) =>
+      buildBridges(
+        [
+          piece(
+            [
+              [from, 0],
+              [to, 0],
+            ],
+            extra,
+          ),
+        ],
+        banks,
+        undefined,
+        [],
+        water,
+      )[0];
+    const at = (bridge: ReturnType<typeof build>, x: number) => {
+      const s = bridge.stations.reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a));
+      return s.base + s.camber;
+    };
+
+    it("leaves room for them, whatever the kind of bridge, and starts at its banks", () => {
+      for (const kind of ["motorway", "primary", "light_rail"] as const) {
+        const bridge = build(0, 500, { kind });
+        for (const x of [150, 250, 350]) expect(at(bridge, x)).toBeCloseTo(111, 1);
+        expect(at(bridge, 0)).toBeCloseTo(108);
+        expect(at(bridge, 500)).toBeCloseTo(108);
+      }
+      expect(
+        at(
+          build(0, 500, {}, () => false),
+          250,
+        ),
+      ).toBeLessThan(109);
+    });
+
+    it("has the same height there when only a part has loaded", () => {
+      for (const [from, to] of [
+        [0, 300],
+        [200, 500],
+        [200, 300],
+      ])
+        expect(at(build(from, to, { open: [from > 0, to < 500] }), 250)).toBeCloseTo(111, 1);
+    });
+
+    it("climbs no steeper than its kind allows", () => {
+      const { stations } = build(80, 420, { kind: "railway" });
+      const highest = Math.max(...stations.map((s) => s.base + s.camber));
+      expect(highest).toBeGreaterThan(110);
+      expect(highest).toBeLessThan(108 + 0.015 * 170 + 0.1);
+    });
+
+    it("stays low over narrow water, and measures it beyond a junction in the middle", () => {
+      const line = Array.from({ length: 41 }, (_, i) => ({ x: i * 10, y: 0, at: i * 10 }));
+      expect(shipRoom(line, [false, false], ([x]) => x > 100 && x < 170)).toBeUndefined();
+      expect(shipRoom(line, [false, false], ([x]) => x > 100 && x < 220)?.[16]).toBeCloseTo(6.5, 0);
+      // The deck ends in the middle of the river: another one goes on there.
+      expect(shipRoom(line, [false, false], ([x]) => x > 340 && x < 640)?.[40]).toBe(11);
+    });
+  });
+
   it("copes with terrain that has not loaded", () => {
     const [bridge] = buildBridges(
       [
@@ -586,6 +652,94 @@ describe("buildMesh", () => {
     for (const b of bridges.filter((b) => b.kind === "steps")) expect(b.stations.map((s) => s.base).sort((p, q) => p - q)[0]).toBe(0);
   });
 
+  describe("stairs in several flights", () => {
+    /** Ways one behind the other along x, each as long as told. */
+    const row = (...ways: [kind: "path" | "steps", length: number][]) => {
+      let x = 0;
+      return ways.map(([kind, length]) =>
+        piece(
+          [
+            [x, 0],
+            [(x += length), 0],
+          ],
+          { kind },
+        ),
+      );
+    };
+    const spans = (bridges: ReturnType<typeof buildBridges>) =>
+      bridges
+        .map(({ kind, stations }) => ({ kind, from: stations[0], to: stations[stations.length - 1] }))
+        .sort((a, b) => Math.min(a.from.x, a.to.x) - Math.min(b.from.x, b.to.x));
+    const flight: ["path" | "steps", number][] = [
+      ["steps", 1.4],
+      ["path", 0.7],
+      ["steps", 1.5],
+      ["path", 0.8],
+      ["steps", 1.4],
+      ["path", 0.9],
+      ["steps", 1.6],
+      ["path", 0.7],
+      ["steps", 1.5],
+      ["path", 0.8],
+      ["steps", 1.8],
+    ];
+
+    it("joins flights and landings shorter than a node to one stair on each side", () => {
+      const all = row(["path", 0.9], ...flight, ["path", 11.7], ...[...flight].reverse());
+      const parts = spans(buildBridges(all, () => 0));
+      expect(parts.map(({ kind }) => kind)).toEqual(["steps", "path", "steps"]);
+      // Nothing is missing: each begins where the one before it ends, at the same height.
+      const ends = parts.map(({ from, to }) => (from.x < to.x ? [from, to] : [to, from]));
+      expect(ends[0][0].x).toBeCloseTo(0);
+      for (const i of [1, 2]) {
+        expect(ends[i][0].x).toBeCloseTo(ends[i - 1][1].x);
+        expect(ends[i][0].base).toBeCloseTo(ends[i - 1][1].base, 1);
+      }
+      expect(ends[2][1].x).toBeCloseTo(all[all.length - 1].points[1][0]);
+      expect(ends[1][0].base).toBeCloseTo(4.5, 1);
+    });
+
+    it("is level on its landings", () => {
+      const [stairs] = buildBridges(row(["steps", 4], ["path", 2], ["steps", 4], ["path", 20], ["steps", 8]), () => 0).filter(({ kind }) => kind === "steps");
+      const at = (x: number) => stairs.stations.find((s) => Math.abs(s.x - x) < 0.01)!.base;
+      expect(at(4)).toBeCloseTo(at(6));
+      expect(at(4)).toBeCloseTo(at(10) / 2);
+    });
+
+    it("keeps the top of a small bridge, however short, and does not take it for a landing", () => {
+      const bridges = buildBridges(row(["steps", 3], ["path", 1.3], ["steps", 3]), () => 0);
+      const top = bridges.find(({ kind }) => kind === "path")!;
+      expect(bridges).toHaveLength(3);
+      for (const s of top.stations) expect(s.base).toBeCloseTo(1.5, 1);
+    });
+
+    it("does not rise steeper than the way down on the other side allows", () => {
+      const bridges = buildBridges(row(["steps", 8], ["path", 2]), () => 0);
+      for (const { stations } of bridges)
+        for (let i = 1; i < stations.length; i++)
+          expect(Math.abs(stations[i].base - stations[i - 1].base)).toBeLessThan(0.3 * (stations[i].at - stations[i - 1].at) + 0.01);
+    });
+
+    it("leads a short path at the side of the deck into a building, not steeply down", () => {
+      const stub: Point[] = [
+        [20, 0],
+        [20, 2],
+      ];
+      const bridges = buildBridges([...row(["steps", 10], ["path", 20], ["steps", 10]), piece(stub, { kind: "path" })], () => 0);
+      const side = bridges.find(({ stations }) => stations.some((s) => s.y > 1))!;
+      expect(side.abutment).toEqual([false, false]);
+      for (const s of side.stations) expect(s.base).toBeCloseTo(4.5, 1);
+    });
+
+    it("has no pier in the water where a flight meets a short deck", () => {
+      const bridges = buildBridges(row(["steps", 12], ["path", 12], ["steps", 12]), () => 0);
+      const lowest = (isWater: () => boolean) =>
+        Math.min(...vertices(finish(meshSteps(bridges, [], undefined, undefined, isWater))).flatMap((v) => (v.x > 8 && v.x < 28 ? [v.z] : [])));
+      expect(lowest(() => false)).toBeLessThan(0);
+      expect(lowest(() => true)).toBeGreaterThan(1);
+    });
+  });
+
   it("makes a road's deck as wide as the style draws the road, and tells how it grows", () => {
     const bridges = buildBridges(
       [
@@ -657,7 +811,7 @@ describe("buildMesh", () => {
     });
 
     it("is joined to the road by a slab under its surface", () => {
-      const inGap = (half: number) => mesh(7, half).filter(({ y, part, offset }) => part === "structure" && offset > 0 && y > 1 && y < half - 0.5);
+      const inGap = (half: number) => mesh(7, half).filter(({ y, part, offset }) => part === "path" && offset > 0 && y > 1 && y < half - 0.5);
       expect(inGap(2.5).length).toBeGreaterThan(0);
     });
   });
