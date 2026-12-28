@@ -17,6 +17,8 @@ export interface MeshStyle<Part extends string> {
   parts: readonly Part[];
   defaults: Record<Part, string>;
   colors?: Partial<Record<Part, string>>;
+  /** Parts that look as their colour says, whatever the light: like the map's own surfaces, not like a building. */
+  unlit?: readonly Part[];
 }
 
 /** The tiles to read. */
@@ -71,7 +73,7 @@ in float a_part;
 in vec3 a_grow; // the way it moves as its line gets wider, which width
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
-uniform vec3 u_colors[${parts}];
+uniform vec4 u_colors[${parts}]; // 1 as the fourth: without light
 uniform float u_wider[${WIDTHS_MAX}]; // by how much (m) more than in the vertices
 uniform vec3 u_lightpos;
 uniform vec3 u_lightcolor;
@@ -79,11 +81,13 @@ uniform float u_lightintensity;
 out vec3 v_color;
 // Shaded like a fill-extrusion, as the buildings around: its walls take the light from the far side.
 void main() {
-  vec3 color = u_colors[int(a_part + 0.5)];
+  vec4 part = u_colors[int(a_part + 0.5)];
+  vec3 color = part.rgb;
   float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
   float directional = clamp(dot(vec3(-a_normal.xy, a_normal.z), u_lightpos), 0.0, 1.0);
   directional = mix(1.0 - u_lightintensity, max(1.0 - luminance + u_lightintensity, 1.0), directional);
   v_color = clamp((color + 0.03) * directional * u_lightcolor, mix(vec3(0.0), vec3(0.3), 1.0 - u_lightcolor), vec3(1.0));
+  if (part.a > 0.5) v_color = color;
   vec2 at = a_position.xy + a_grow.xy * u_wider[int(a_grow.z + 0.5)];
   gl_Position = u_matrix * vec4(at, a_position.z * u_exaggeration + a_position.w, 1.0);
 }`;
@@ -222,6 +226,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   protected settle?(scope: Scope, built: boolean): void;
   /** By how much (m) each of the mesh's widths is larger at a zoom than it was built. */
   protected wider?(zoom: number, latitude: number, globalState: Record<string, unknown>): Float32Array;
+  /** The colours with those that follow the style: four numbers per part, see `u_colors`. */
+  protected recolor?(own: Float32Array, zoom: number, globalState: Record<string, unknown>): Float32Array;
   /** The mesh of the last build is on the map now. */
   protected drawn?(): void;
   /** Another terrain: what was remembered of the old one no longer holds. */
@@ -261,8 +267,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    const { parts, defaults, colors } = this.style;
-    this.colors = new Float32Array(parts.flatMap((part) => parseColor(colors?.[part] ?? defaults[part], defaults[part])));
+    const { parts, defaults, colors, unlit } = this.style;
+    this.colors = new Float32Array(parts.flatMap((part) => [...parseColor(colors?.[part] ?? defaults[part], defaults[part]), +!!unlit?.includes(part)]));
     map.on("sourcedata", this.onSourceData);
     map.on("data", this.onChange);
     map.on("render", this.onChange);
@@ -325,7 +331,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
-    gl.uniform3fv(uniform("u_colors"), this.colors);
+    gl.uniform4fv(uniform("u_colors"), this.recolor?.(this.colors, map.getZoom(), map.getGlobalState?.() ?? {}) ?? this.colors);
     gl.uniform1fv(uniform("u_wider"), this.wider?.(map.getZoom(), this.origin.toLngLat().lat, map.getGlobalState?.() ?? {}) ?? new Float32Array(WIDTHS_MAX));
     const light = map.getLight() as { anchor?: string; position?: [number, number, number]; color?: string; intensity?: number };
     const [r, azimuth, polar] = light.position ?? [1.15, 210, 30];

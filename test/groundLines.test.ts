@@ -136,6 +136,7 @@ describe("GroundLines", () => {
     const sources = new Map<string, { data?: unknown; setData?: (d: unknown) => void }>([["mtk", {}]]);
     const listeners = new Set<(e: unknown) => void>();
     const hidden = new Set<unknown>();
+    let redrawn = 0;
     const map = {
       getLayersOrder: () => layers.map(({ id }) => id),
       getLayer: (id: string) => layers.find((l) => l.id === id),
@@ -153,15 +154,38 @@ describe("GroundLines", () => {
       },
       removeSource: (id: string) => void sources.delete(id),
       isSourceLoaded: () => true,
-      setFeatureState: ({ id }: { id: unknown }) => void hidden.add(id),
+      setFeatureState: ({ source, id }: { source: string; id: unknown }) => (source === "mtk" ? void hidden.add(id) : void redrawn++),
       removeFeatureState: ({ id }: { id: unknown }) => void hidden.delete(id),
       on: (_: string, f: (e: unknown) => void) => void listeners.add(f),
       off: (_: string, f: (e: unknown) => void) => void listeners.delete(f),
     };
     const lines = new StyleLines(style());
     const ground = new GroundLines(map as unknown as MaplibreMap, "scene3d-", "mtk", "road", style, () => lines);
-    return { map, ground, hidden, loaded: () => [...listeners].forEach((f) => f({ sourceId: "scene3d-ground_lines" })) };
+    const fire = (e: object) => [...listeners].forEach((f) => f({ sourceId: "scene3d-ground_lines", ...e }));
+    return { map, ground, hidden, fire, loaded: () => fire({ sourceDataType: "content" }), redrawn: () => redrawn };
   }
+
+  it("does not take the old lines for the new ones", () => {
+    const { ground, hidden, fire, loaded } = setup();
+    ground.set(cut(7));
+    fire({ sourceDataType: "metadata" });
+    expect([...hidden]).toEqual([]);
+    loaded();
+    expect([...hidden]).toEqual([7]);
+  });
+
+  it("has the ground drawn anew where MapLibre would keep the old lines: beyond the zoom of the source's tiles", () => {
+    const { ground, fire, redrawn } = setup();
+    const tile = (overscaledZ: number) => ({ tile: { tileID: { overscaledZ, canonical: { z: 15 } } } });
+    ground.set(cut(7));
+    fire(tile(15));
+    expect(redrawn()).toBe(0);
+    ground.set(cut(8));
+    fire(tile(17));
+    expect(redrawn()).toBe(1);
+    fire(tile(17));
+    expect(redrawn()).toBe(1);
+  });
 
   it("hides the features only once what is left of them is there", () => {
     const { map, ground, hidden, loaded } = setup();
