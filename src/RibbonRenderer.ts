@@ -6,6 +6,7 @@ in vec4 a_line; // to the side (2), along, side
 in vec4 a_look; // row of the table, reach on a deck (0: none, -1: turned to the viewer), rise per metre, 1 on a deck as wide as the lines
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
+uniform vec2 u_through; // how much nearer the depth is, and what turns that into depth
 uniform highp sampler2D u_table;
 flat out vec4 v_color;
 flat out vec4 v_shape;
@@ -35,6 +36,9 @@ void main() {
     float size = length(along);
     if (size > 0.0) gl_Position.xy += vec2(-along.y, along.x) / size * (v_at.y - v_shape.w) * metre;
   } else gl_Position = u_matrix * (at + vec4(side, 0.0, 0.0));
+  // The place on the screen stays, only the depth is that of a point nearer to the camera.
+  float nearer = clamp(u_through.x, 0.0, max(gl_Position.w, 0.0) * 0.5);
+  if (nearer > 0.0) gl_Position.z += u_through.y * nearer / (gl_Position.w - nearer);
 }`;
 const FRAGMENT = `#version 300 es
 precision highp float;
@@ -82,6 +86,15 @@ export interface RibbonDraw {
   globalState: Record<string, unknown>;
   opacity: number;
   buried: boolean;
+  /** What is no farther than this (m) in front of a line does not hide it. */
+  through?: number;
+}
+
+/** For `u_through`: the depth of a point at distance w is a + b / w; the distances are in pixels. */
+function throughOf(m: Float32Array, metres: number): [number, number] {
+  const size = Math.hypot(m[3], m[7], m[11]);
+  const a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / (size * size);
+  return [metres * size, m[14] - a * m[15]];
 }
 
 /** Draws the ribbons of `buildRibbons` as the style draws its lines, with widths and colours of the map's zoom. */
@@ -140,7 +153,7 @@ export class RibbonRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  draw({ matrix, exaggeration, zoom, latitude, globalState, opacity, buried }: RibbonDraw) {
+  draw({ matrix, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0 }: RibbonDraw) {
     const { gl, program, lines } = this;
     if (!lines || !this.count || !(opacity > 0)) return;
     gl.activeTexture(gl.TEXTURE0);
@@ -164,6 +177,7 @@ export class RibbonRenderer {
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform1f(uniform("u_opacity"), opacity);
+    gl.uniform2f(uniform("u_through"), ...throughOf(matrix, through));
     gl.uniform1i(uniform("u_table"), 0);
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);

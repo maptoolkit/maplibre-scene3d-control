@@ -20,7 +20,7 @@ const MAX_ZOOM = 24;
 
 /** Whether the ground's line of a feature is replaced by what {@link GroundLines} draws of it. */
 const STATE = "scene3d_cut";
-/** Counts how often our own lines have changed, see {@link GroundLines.redraw}. */
+/** Counts how often our own lines have changed, see {@link onceDrawn}. */
 const DRAWN = "scene3d_drawn";
 
 /** The features whose lines a deck takes over in part, and what the ground keeps of them. */
@@ -149,6 +149,33 @@ export function unlessCut(opacity: unknown): unknown {
   return ["case", ["boolean", ["feature-state", STATE], false], 0, opacity ?? 1];
 }
 
+let drawn = 0;
+/**
+ * Calls `done` once the tiles in view show the new data of a GeoJSON source; to be called before that is set. Gives a
+ * function that stops the waiting.
+ *
+ * With terrain, MapLibre keeps what lies on the ground as textures. When a tile of a source gets new data it drops those
+ * the tile lies on, but misses them for tiles beyond the source's maxzoom (`TerrainTileManager.releaseRTT` compares
+ * their overscaled zooms): the old lines would stay, or none, until something else changes. A feature state, of a
+ * feature that does not exist, makes it draw them anew.
+ */
+export function onceDrawn(map: MaplibreMap, source: string, done: () => void): () => void {
+  let overscaled = false;
+  const stop = () => void map.off("sourcedata", onData);
+  const onData = (e: MapSourceDataEvent) => {
+    // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
+    if (e.sourceId !== source || e.sourceDataType === "metadata" || !map.getSource(source)) return;
+    const tile = (e.tile as { tileID?: { overscaledZ: number; canonical: { z: number } } } | undefined)?.tileID;
+    overscaled ||= !!tile && tile.overscaledZ > tile.canonical.z;
+    if (!map.isSourceLoaded(source)) return;
+    stop();
+    if (overscaled) map.setFeatureState({ source, id: 0 }, { [DRAWN]: ++drawn });
+    done();
+  };
+  map.on("sourcedata", onData);
+  return stop;
+}
+
 /**
  * Where a deck goes on along the ground beyond its bridge, the way under it would show a second time. A style layer
  * draws a feature of the tiles or it does not, never a part, and the features are long: those that run under a deck
@@ -216,34 +243,10 @@ export class GroundLines {
     const ids = new Set(wanted.ids);
     for (const id of this.hidden) if (!ids.has(id)) this.hide(id, false);
     this.waiting?.();
-    let overscaled = false;
-    const onData = (e: MapSourceDataEvent) => {
-      // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
-      if (e.sourceId !== this.id || e.sourceDataType === "metadata" || !map.getSource(this.id)) return;
-      const tile = (e.tile as { tileID?: { overscaledZ: number; canonical: { z: number } } } | undefined)?.tileID;
-      overscaled ||= !!tile && tile.overscaledZ > tile.canonical.z;
-      if (!map.isSourceLoaded(this.id)) return;
-      this.waiting?.();
-      if (overscaled) this.redraw();
+    this.waiting = onceDrawn(map, this.id, () => {
       for (const id of ids) if (!this.hidden.has(id)) this.hide(id, true);
-    };
-    this.waiting = () => {
-      map.off("sourcedata", onData);
-      this.waiting = undefined;
-    };
+    });
     (map.getSource(this.id) as GeoJSONSource).setData({ type: "FeatureCollection", features: wanted.features } as never);
-    map.on("sourcedata", onData);
-  }
-
-  private drawn = 0;
-  /**
-   * With terrain, MapLibre keeps what lies on the ground as textures. When a tile of a source gets new data it drops those
-   * the tile lies on, but misses them for tiles beyond the source's maxzoom (`TerrainTileManager.releaseRTT` compares
-   * their overscaled zooms): the old lines would stay, or none, until something else changes. A feature state, of a
-   * feature that does not exist, makes it draw them anew.
-   */
-  private redraw() {
-    this.map.setFeatureState({ source: this.id, id: 0 }, { [DRAWN]: ++this.drawn });
   }
 
   private hide(id: number | string, hidden: boolean) {

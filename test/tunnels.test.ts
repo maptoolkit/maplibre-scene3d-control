@@ -45,6 +45,8 @@ describe("buildTunnels", () => {
     for (const s of tunnel.stations) expect(s.base).toBeCloseTo(500 + 0.02 * s.x, 0);
     expect(tunnel.portals).toHaveLength(2);
     expect(tunnel.settled).toBe(true);
+    expect(tunnel.open).toEqual([false, false]);
+    for (const s of tunnel.stations) expect(s.ground).toBe(mountain(s.x));
   });
 
   it("goes below the ground of a flat city, the deeper the lower its layer, without a portal", () => {
@@ -86,6 +88,7 @@ describe("buildTunnels", () => {
     };
     expect(end().height).toBeCloseTo(500);
     expect(end().settled).toBe(false);
+    expect(buildTunnels([cut], mountain, undefined, ROADS)[0].open).toEqual([false, true]);
     expect(end(() => 510)).toEqual({ height: 510, settled: true });
   });
 

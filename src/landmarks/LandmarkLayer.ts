@@ -65,6 +65,7 @@ export class LandmarkLayer extends RoadLayer<BridgePart, BridgePiece> {
       const sides = sidesOf(stations);
       return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: s.camber })), looks: looks(kind, stations), whole: true };
     });
+    this.course(ways, (i) => this.ribbons[i].points, scope);
     this.label(ways, pieces, scope, this.options);
     return new Float32Array(0);
   }

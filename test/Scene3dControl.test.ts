@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FilterSpecification, Map as MaplibreMap } from "maplibre-gl";
+import { ON_BRIDGES_METADATA_KEY } from "../src/appLines/AppLines";
 import { Scene3dControl, SCENE3D_METADATA_KEY, type Scene3dLibrary, type Scene3dManifest } from "../src/Scene3dControl";
 
 const SCENE: Scene3dManifest = {
@@ -782,6 +783,30 @@ describe("Scene3dControl", () => {
       return { map, control };
     };
     const filterOf = (map: ReturnType<typeof createMap>, id: string) => map.getLayer(id)?.filter as unknown[] | undefined;
+
+    it("draws the lines the app marks above all decks, from when it marks them", async () => {
+      const { map, control } = setup();
+      expect(map.ids()).not.toContain("scene3d-app_lines");
+      map.addLayer({ id: "route", type: "line", source: "route", metadata: { [ON_BRIDGES_METADATA_KEY]: true } }, "road_label");
+      const above = () =>
+        map.ids().indexOf("scene3d-app_lines") - Math.max(map.ids().indexOf("scene3d-bridges_3d"), map.ids().indexOf("scene3d-landmark_roads"));
+      expect(above()).toBe(1);
+      await flush();
+      expect(above()).toBe(1);
+      expect(map.ids().filter((id) => id === "scene3d-app_lines")).toHaveLength(1);
+      control.onRemove();
+      expect(map.ids()).not.toContain("scene3d-app_lines");
+      expect(map.ids()).toContain("route");
+    });
+
+    it("lets the layer of the tunnels draw what the app marks in there", () => {
+      const { map } = setup({ ...SCENE_WITH_BRIDGES, tunnels_3d: { types: ["motorway"] } } as never);
+      const drawBuried = () => (map.getLayer("scene3d-tunnels_3d") as unknown as { drawBuried?: () => void }).drawBuried;
+      expect(drawBuried()).toBeUndefined();
+      map.addLayer({ id: "route", type: "line", source: "route", metadata: { [ON_BRIDGES_METADATA_KEY]: true } }, "road_label");
+      expect(drawBuried()).toBeTypeOf("function");
+      expect(map.ids().indexOf("scene3d-app_lines")).toBeGreaterThan(map.ids().indexOf("scene3d-tunnels_3d"));
+    });
 
     it("adds the bridges below the labels", () => {
       const { map } = setup();

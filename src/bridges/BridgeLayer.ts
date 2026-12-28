@@ -88,6 +88,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   }
 
   protected drawn() {
+    super.drawn();
     this.widths = this.built;
     this.widened.key = "";
   }
@@ -206,6 +207,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       if (spread) bridge.flare = flareOf(bridge, along);
       return ribbonOf(bridge, along, spread);
     });
+    this.course(bridges, (i) => this.ribbons[i].points, scope);
     for (const { piece, bridge } of platforms) {
       const { properties = {}, tileZoom = this.tiles.tileZoom } = piece;
       this.ribbons.push(ribbonOf(bridge, Array(bridge.stations.length - 1).fill({ properties, tileZoom })));
