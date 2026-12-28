@@ -7,7 +7,12 @@ import type { Point } from "./bridges/types";
 export interface Look {
   properties: Record<string, unknown>;
   tileZoom: number;
+  /** What `["id"]` gives; the features of the tiles go without. */
+  id?: string | number;
 }
+
+/** The id a feature has in a tile, where it is a number. Filters read this one, the paint a promoted id as it is. */
+export const idInTile = (id: unknown) => (typeof id === "string" ? parseInt(id, 10) : typeof id === "number" ? id : undefined);
 
 /** Floats per line in the table of {@link StyleLines.table}: four texels of four. */
 export const TEXELS = 4;
@@ -21,7 +26,7 @@ const GLOW = 0.2;
 const isGlow = (blur: number, width: number) => blur > width * GLOW;
 
 interface Evaluate {
-  (zoom: number, properties: Record<string, unknown>, globalState: Record<string, unknown>): unknown;
+  (zoom: number, feature: Pick<Look, "id" | "properties">, globalState: Record<string, unknown>): unknown;
   /** Whether it depends on both the zoom and the feature: MapLibre then takes the zoom of the tile, up to one more. */
   byTile?: boolean;
 }
@@ -63,8 +68,8 @@ function compile(name: Name, value: unknown): Evaluate {
   } catch {
     return () => undefined;
   }
-  const evaluate: Evaluate = (zoom, properties, globalState) =>
-    expression.evaluate({ zoom, globalState } as never, { type: LINE_STRING, properties } as never, {});
+  const evaluate: Evaluate = (zoom, { id, properties }, globalState) =>
+    expression.evaluate({ zoom, globalState } as never, { type: LINE_STRING, id, properties } as never, {});
   evaluate.byTile = (expression as { kind?: string }).kind === "composite";
   return evaluate;
 }
@@ -101,7 +106,9 @@ export class StyleLines {
   private readonly keys: string[];
   private readonly known = new Map<string, number[]>();
   /** What to draw: a layer with the properties of a feature. The order is that of their first use, not of the style. */
-  private readonly entries: { layer: number; properties: Record<string, unknown> }[] = [];
+  private readonly entries: { layer: number; look: Look }[] = [];
+  /** Whether the layers read the id of a feature. */
+  private readonly usesId: boolean;
   /** Whether the values change with the map's global state. */
   readonly usesState: boolean;
   /** Whether any layer draws routes or cycle lanes. */
@@ -114,14 +121,16 @@ export class StyleLines {
     const keys = new Set<string>();
     const drawn = layers.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
     this.hasRoutes = drawn.some(isRouteLayer);
-    this.usesState = JSON.stringify(drawn).includes('"global-state"');
+    const json = JSON.stringify(drawn);
+    this.usesState = json.includes('"global-state"');
+    this.usesId = json.includes('["id"]');
     this.layers = drawn.map(({ id, filter, paint = {}, layout = {}, minzoom = 0, maxzoom = 25 }) => {
       for (const value of [filter, ...Object.values(paint), layout["line-cap"]]) keysOf(value, keys);
       const compiled = featureFilter(filter as never, "filter");
       return {
         id,
-        matches: ({ properties, tileZoom }) =>
-          compiled.filter({ zoom: tileZoom, globalState: this.globalState } as never, { type: LINE_STRING, properties } as never),
+        matches: ({ properties, tileZoom, id }) =>
+          compiled.filter({ zoom: tileZoom, globalState: this.globalState } as never, { type: LINE_STRING, id: idInTile(id), properties } as never),
         evaluate: Object.fromEntries(
           [...PAINT, "line-cap" as const].map((name) => [name, compile(name, name === "line-cap" ? layout[name] : (paint as Record<string, unknown>)[name])]),
         ) as Record<Name, Evaluate>,
@@ -134,12 +143,11 @@ export class StyleLines {
 
   /** The lines that draw a feature, as rows of the table. */
   linesOf(look: Look): number[] {
-    const key = JSON.stringify([look.tileZoom, ...this.keys.map((k) => look.properties[k] ?? null)]);
+    const key = JSON.stringify([look.tileZoom, this.usesId ? (look.id ?? null) : null, ...this.keys.map((k) => look.properties[k] ?? null)]);
     let lines = this.known.get(key);
     if (!lines) {
       lines = [];
-      for (let layer = 0; layer < this.layers.length; layer++)
-        if (this.layers[layer].matches(look)) lines.push(this.entries.push({ layer, properties: look.properties }) - 1);
+      for (let layer = 0; layer < this.layers.length; layer++) if (this.layers[layer].matches(look)) lines.push(this.entries.push({ layer, look }) - 1);
       this.known.set(key, lines);
     }
     return lines;
@@ -151,11 +159,11 @@ export class StyleLines {
   }
 
   private edgeOf(line: number, zoom: number, latitude: number, globalState: Record<string, unknown>, tileZoom = zoom): number {
-    const { layer, properties } = this.entries[line];
+    const { layer, look } = this.entries[line];
     const { evaluate, minzoom, maxzoom } = this.layers[layer];
     if (zoom < minzoom || zoom >= maxzoom) return 0;
     const inTile = Math.max(tileZoom, Math.min(tileZoom + 1, zoom));
-    const value = (name: Name) => evaluate[name](evaluate[name].byTile ? inTile : zoom, properties, globalState);
+    const value = (name: Name) => evaluate[name](evaluate[name].byTile ? inTile : zoom, look, globalState);
     const number = (name: Name) => Number(value(name) ?? 0);
     const width = number("line-width");
     const color = value("line-color") as Color | undefined;
@@ -185,10 +193,10 @@ export class StyleLines {
   table(zoom: number, latitude: number, globalState = this.globalState): Float32Array {
     const out = new Float32Array(this.entries.length * TEXELS * 4);
     const metres = metresPerPixel(zoom, latitude);
-    this.entries.forEach(({ layer, properties }, i) => {
+    this.entries.forEach(({ layer, look }, i) => {
       const { evaluate, minzoom, maxzoom } = this.layers[layer];
       if (zoom < minzoom || zoom >= maxzoom) return;
-      const value = (name: Name, at = zoom) => evaluate[name](at, properties, globalState);
+      const value = (name: Name, at = zoom) => evaluate[name](at, look, globalState);
       const number = (name: Name, at?: number) => Number(value(name, at) ?? 0);
       const color = value("line-color") as Color | undefined;
       const width = number("line-width");

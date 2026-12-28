@@ -26,26 +26,29 @@ const ON_LINE_M = 2.5;
 /** How parallel (cosine): a road that crosses below is none of the deck's. */
 const ALONG = 0.9;
 /** From this zoom on the symbols of a deck are as close as they get. */
-const DENSEST_ZOOM = 18;
+export const DENSEST_ZOOM = 18;
 /** Distance (px) between two symbols of a line; a layer with another `symbol-spacing` starts at other zooms. */
 export const SPACING_PX = 300;
 /** The symbol in the middle may take this much (m) to each side. */
 const MIDDLE_REACH_M = 400;
 /** Where on a stretch arrows and shields start, and how much (m) of the line they need for their direction. */
 const ICON_AT = 0.3;
-const ICON_REACH_M = 8;
+export const ICON_REACH_M = 8;
 /** Distance (px) between two blockers. */
 const BLOCKER_PX = 20;
 /** A deck lower than this (m) leaves the labels on the ground: they lie on it as good as right. */
 const BLOCKED_ABOVE_M = 2.5;
 /** Symbols lie this far (m) above the deck. */
-const ABOVE_DECK_M = 0.1;
+export const ABOVE_DECK_M = 0.1;
 
 /** Size of a pixel (m) at the equator at zoom 0. */
 const EQUATOR_PX = 40075016.686 / 512;
 
+/** How long (m) so many pixels are at a latitude. */
+export const metresOf = (px: number, zoom: number, lat: number) => (px * EQUATOR_PX * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+
 /** How often an integer can be halved. */
-const halvings = (n: number) => 31 - Math.clz32(n & -n);
+export const halvings = (n: number) => 31 - Math.clz32(n & -n);
 
 /** GeoJSON. */
 export interface DeckLabels {
@@ -110,7 +113,7 @@ export interface LabelScope {
  */
 export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, exaggeration, lat }: LabelScope): DeckLabels {
   const features: DeckLabels["features"] = [];
-  const metres = (px: number, zoom: number) => (px * EQUATOR_PX * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+  const metres = (px: number, zoom: number) => metresOf(px, zoom, lat);
   const lngLat = (p: Point) => {
     const { lng, lat } = toLngLat(p);
     return [lng, lat];

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MercatorCoordinate, type Map as MaplibreMap } from "maplibre-gl";
 import { AppLines, hasAppLines, ON_BRIDGES_METADATA_KEY } from "../src/appLines/AppLines";
 import type { DeckCourse } from "../src/appLines/onDecks";
+import type { StyleLines } from "../src/styleLines";
 
 type Layer = { id: string; type: string; source?: string; paint?: Record<string, unknown>; [k: string]: unknown };
 const marked = { [ON_BRIDGES_METADATA_KEY]: true };
@@ -29,21 +30,29 @@ const DECK: DeckCourse = {
 function setup({
   layers = [{ id: "road", type: "line", source: "mtk" }, route(), { id: "label", type: "symbol", source: "mtk" }] as Layer[],
   decks = [DECK],
+  options = {} as Record<string, unknown>,
+  symbols = false,
 } = {}) {
   let list = layers;
   const listeners = new Set<(e: unknown) => void>();
-  const makeSource = (data: unknown) => {
-    const source = { type: "geojson", data, setData: (d: unknown) => void (source.data = d), getData: () => Promise.resolve(source.data) };
+  const makeSource = (data: unknown, own: Record<string, unknown> = {}) => {
+    const source = {
+      type: "geojson",
+      data,
+      setData: (d: unknown) => void (source.data = d),
+      getData: () => Promise.resolve(source.data),
+      serialize: () => ({ ...own, type: "geojson", data: source.data }),
+    };
     return source;
   };
   const sources = new Map<string, { type: string; data?: unknown }>([
     ["mtk", { type: "vector" }],
-    ["r", makeSource({ type: "FeatureCollection", features: [over({ name: "x" }), beside] })],
+    ["r", makeSource({ type: "FeatureCollection", features: [over({ name: "x" }), beside] }, { tolerance: 0.1, ...options })],
   ]);
   const map = {
     getLayersOrder: () => list.map(({ id }) => id),
     getLayer: (id: string) => list.find((l) => l.id === id),
-    addLayer: (layer: Layer, before?: string) => void list.splice(before ? list.findIndex((l) => l.id === before) : list.length, 0, layer),
+    addLayer: vi.fn((layer: Layer, before?: string) => void list.splice(before ? list.findIndex((l) => l.id === before) : list.length, 0, layer)),
     removeLayer: (id: string) => void (list = list.filter((l) => l.id !== id)),
     getPaintProperty: (id: string, k: string) => list.find((l) => l.id === id)?.paint?.[k],
     setPaintProperty: (id: string, k: string, v: unknown) => {
@@ -51,9 +60,13 @@ function setup({
       layer.paint = { ...layer.paint, [k]: v };
     },
     getSource: (id: string) => sources.get(id),
-    getStyle: () => ({ sources: { r: { type: "geojson", data: {}, tolerance: 0.1 } } }),
     addSource: vi.fn((id: string, { data }: { data: unknown }) => void sources.set(id, makeSource(data))),
-    removeSource: (id: string) => void sources.delete(id),
+    // As MapLibre, which keeps a source that a layer still uses.
+    removeSource: (id: string) => {
+      const user = list.find(({ source }) => source === id);
+      if (user) throw new Error(`Source "${id}" cannot be removed while layer "${user.id}" is using it.`);
+      sources.delete(id);
+    },
     isSourceLoaded: () => true,
     setFeatureState: () => {},
     getCenter: () => ({ lng: 0.002, lat: 0 }),
@@ -67,6 +80,7 @@ function setup({
     prefix: "scene3d-",
     decks: () => decks,
     ways: () => [],
+    symbols,
     isLegacyFilter: (f) => (f as unknown[] | undefined)?.[1] === "kind",
   });
   const gl = new Proxy({}, { get: () => () => ({}) }) as WebGL2RenderingContext;
@@ -80,6 +94,8 @@ function setup({
   };
   return { map, lines, decks, sources, listeners, settle, fire, start };
 }
+/** The lines the renderer has got last. */
+const drawnBy = (set: { mock: { lastCall?: unknown[] } }) => set.mock.lastCall as [Float32Array, StyleLines];
 type Collection = { features: { properties: unknown; geometry: { type: string; coordinates: number[][][] } }[] };
 
 describe("AppLines", () => {
@@ -146,17 +162,195 @@ describe("AppLines", () => {
   });
 
   it("takes over what the app changes on its layer, its opacity too", async () => {
-    const { map, lines, fire, start } = setup();
+    const { map, lines, fire, start, settle } = setup();
     await start();
     fire(COPY);
     map.setPaintProperty("route", "line-width", 8);
     lines.sync();
+    await settle();
     expect(map.getLayer("route:bridges_3d")!.paint).toMatchObject({ "line-width": 8, "line-opacity": 0.9 });
     map.setPaintProperty("route", "line-opacity", 0.4);
     lines.sync();
+    await settle();
     expect(map.getLayer("route:bridges_3d")!.paint).toMatchObject({ "line-width": 8, "line-opacity": 0.4 });
     expect(map.getPaintProperty("route", "line-opacity")).toEqual(["literal", 0]);
     expect(map.getLayersOrder()).toEqual(["road", "route", "route:bridges_3d", "label"]);
+  });
+
+  it("sets another paint on the copy instead of adding it again", async () => {
+    const { map, lines, fire, start, settle } = setup();
+    await start();
+    fire(COPY);
+    const copy = map.getLayer("route:bridges_3d")!;
+    map.addLayer.mockClear();
+    for (const width of [5, 6, 7]) {
+      map.setPaintProperty("route", "line-width", width);
+      lines.sync();
+      await settle();
+    }
+    map.setPaintProperty("route", "line-color", undefined);
+    lines.sync();
+    await settle();
+    expect(map.addLayer).not.toHaveBeenCalled();
+    expect(map.getLayer("route:bridges_3d")).toBe(copy);
+    expect(copy.paint).toEqual({ "line-width": 7, "line-opacity": 0.9, "line-color": undefined });
+    // Another filter is another layer.
+    map.getLayer("route")!.filter = ["==", ["get", "name"], "x"];
+    lines.sync();
+    await settle();
+    expect(map.addLayer).toHaveBeenCalledTimes(1);
+    expect(map.getLayer("route:bridges_3d")).toMatchObject({ filter: ["==", ["get", "name"], "x"], paint: { "line-width": 7 } });
+  });
+
+  it("adds no layer while the map draws, which is when it tells of a change", async () => {
+    const { map, lines, fire, start, settle } = setup();
+    await start();
+    fire(COPY);
+    map.addLayer({ ...route(), id: "second" }, "label");
+    map.addLayer.mockClear();
+    lines.sync();
+    expect(map.addLayer).not.toHaveBeenCalled();
+    await settle();
+    expect(map.getLayersOrder()).toEqual(["road", "route", "route:bridges_3d", "second", "second:bridges_3d", "label"]);
+  });
+
+  it("follows a layer to another source", async () => {
+    const { map, lines, sources, fire, start, settle } = setup();
+    await start();
+    fire(COPY);
+    map.addSource("r2", { data: over() });
+    map.removeLayer("route");
+    map.addLayer({ ...route(), source: "r2" }, "route:bridges_3d");
+    lines.sync();
+    expect(sources.has(COPY)).toBe(false);
+    expect(map.getLayersOrder()).toEqual(["road", "route", "label"]);
+    expect(map.getPaintProperty("route", "line-opacity")).toBe(0.9);
+    await settle();
+    expect(map.getLayer("route:bridges_3d")).toMatchObject({ source: "scene3d-app_lines:r2" });
+    fire("scene3d-app_lines:r2");
+    expect(map.getPaintProperty("route", "line-opacity")).toEqual(["literal", 0]);
+  });
+
+  describe("ids of the features", () => {
+    const only = (id: unknown): Layer => ({ ...route(), filter: ["==", ["id"], id] });
+    /** The colours on the deck, as red, green and blue, one per line drawn. */
+    const colours = async (layer: Layer, features: object[], options = {}) => {
+      const { sources, start } = setup({ layers: [layer], options });
+      sources.get("r")!.data = { type: "FeatureCollection", features };
+      const [vertices, lines] = drawnBy(await start());
+      expect(vertices.length > 0).toBe(lines.size > 0);
+      const table = lines.table(16, 0);
+      return Array.from({ length: lines.size }, (_, i) => [...table.slice(i * 16, i * 16 + 3)]);
+    };
+    const [RED, BLUE] = [
+      [1, 0, 0],
+      [0, 0, 1],
+    ];
+    const byId = (id: unknown): Layer => ({ ...route(), paint: { "line-width": 4, "line-color": ["case", ["==", ["id"], id], "#f00", "#00f"] } });
+
+    it("reach the filter of the layer", async () => {
+      const features = [{ ...over(), id: 7 }, { ...over(), id: "8" }, over()];
+      expect(await colours(only(7), features)).toHaveLength(1);
+      expect(await colours(only(8), features)).toHaveLength(1);
+      expect(await colours(only(9), features)).toHaveLength(0);
+    });
+
+    it("reach its colour, for each feature its own", async () => {
+      const features = [{ ...over(), id: 7 }, { ...over(), id: 8 }, over()];
+      expect(await colours(byId(7), features)).toEqual([RED, BLUE, BLUE]);
+    });
+
+    it("are those the source makes: from a property, or by counting", async () => {
+      const features = [over({ name: "a" }), over({ name: "b" })];
+      expect(await colours(byId("b"), features, { promoteId: "name" })).toEqual([BLUE, RED]);
+      expect(await colours(byId(1), features, { generateId: true })).toEqual([BLUE, RED]);
+      expect(await colours(only(1), features, { generateId: true })).toHaveLength(1);
+      expect(await colours(only(12), [over({ no: "12" })], { promoteId: "no" })).toHaveLength(1);
+    });
+  });
+
+  it("leaves out what the source filters", async () => {
+    const { map, sources, settle, fire, start } = setup({ options: { filter: ["==", ["get", "name"], "x"] } });
+    const set = await start();
+    expect(drawnBy(set)[1].size).toBe(1);
+    expect((sources.get(COPY)!.data as Collection).features.map(({ properties }) => properties)).toEqual([{ name: "x" }]);
+    expect(map.addSource.mock.lastCall![1]).not.toHaveProperty("filter");
+    sources.get("r")!.data = { type: "FeatureCollection", features: [over({ name: "y" })] };
+    fire("r");
+    await settle();
+    expect(drawnBy(set)[1].size).toBe(0);
+    // MapLibre does not ask it for a feature on its own.
+    sources.get("r")!.data = over({ name: "y" });
+    fire("r");
+    await settle();
+    expect(drawnBy(set)[1].size).toBe(1);
+  });
+
+  describe("symbols along a line", () => {
+    const arrows: Layer = {
+      id: "arrows",
+      type: "symbol",
+      source: "r",
+      metadata: marked,
+      layout: { "symbol-placement": "line", "symbol-spacing": 100, "icon-image": "arrow" },
+    };
+    const layers = () => [route(), { ...arrows }, { id: "scene3d-app_lines", type: "custom" }, { id: "label", type: "symbol", source: "mtk" }];
+    const RAISED = "arrows:bridges_3d:raised";
+
+    it("go onto the deck, above the lines there", async () => {
+      const { map, sources, start } = setup({ layers: layers(), symbols: true });
+      await start();
+      expect(map.getLayersOrder()).toEqual(["route", "route:bridges_3d", "arrows", "arrows:bridges_3d", "scene3d-app_lines", RAISED, "label"]);
+      const layer = map.getLayer(RAISED)!;
+      expect(layer).toMatchObject({ source: "scene3d-app_symbols", metadata: {} });
+      expect(layer.layout).toEqual({
+        "symbol-placement": "line-center",
+        "symbol-height-anchor": "absolute",
+        "symbol-height-offset": ["get", "scene3d_height"],
+        "icon-image": "arrow",
+      });
+      const { features } = sources.get("scene3d-app_symbols")!.data as unknown as {
+        features: { properties: Record<string, unknown>; geometry: { coordinates: number[][] } }[];
+      };
+      expect(features.length).toBeGreaterThan(1);
+      for (const { properties, geometry } of features) {
+        expect(properties).toMatchObject({ name: "x", scene3d_layer: "arrows" });
+        expect(properties.scene3d_height).toBeGreaterThan(0);
+        expect(properties.scene3d_height).toBeLessThanOrEqual(10.1);
+        // In the direction of the line.
+        const lngs = geometry.coordinates.map(([lng]) => lng);
+        expect(lngs).toEqual([...lngs].sort((a, b) => a - b));
+      }
+    });
+
+    it("go with the layer, and with the bridge", async () => {
+      const { map, lines, decks, sources, settle, start } = setup({ layers: layers(), symbols: true });
+      await start();
+      decks.pop();
+      lines.renew();
+      await settle();
+      expect((sources.get("scene3d-app_symbols")!.data as unknown as Collection).features).toHaveLength(0);
+      map.removeLayer("arrows");
+      lines.sync();
+      await settle();
+      expect(map.getLayersOrder()).toEqual(["route", "route:bridges_3d", "scene3d-app_lines", "label"]);
+      expect(sources.has("scene3d-app_symbols")).toBe(false);
+    });
+
+    it("stay off the deck where the map has no height for them", async () => {
+      const { map, sources, start } = setup({ layers: layers() });
+      await start();
+      expect(map.getLayer(RAISED)).toBeUndefined();
+      expect(sources.has("scene3d-app_symbols")).toBe(false);
+    });
+
+    it("are taken back", async () => {
+      const { map, lines, sources, start } = setup({ layers: layers(), symbols: true });
+      await start();
+      lines.restoreAll();
+      expect(map.getLayersOrder()).toEqual(["route", "arrows", "scene3d-app_lines", "label"]);
+      expect([...sources.keys()]).toEqual(["mtk", "r"]);
+    });
   });
 
   it("cleans up behind layers the app removes, and copies those it adds", async () => {
@@ -165,6 +359,7 @@ describe("AppLines", () => {
     fire(COPY);
     map.addLayer({ id: "arrows", type: "symbol", source: "r", metadata: marked }, "label");
     lines.sync();
+    await settle();
     expect(map.getLayersOrder()).toEqual(["road", "route", "route:bridges_3d", "arrows", "arrows:bridges_3d", "label"]);
     expect(map.getPaintProperty("arrows", "icon-opacity")).toEqual(["literal", 0]);
     map.removeLayer("route");

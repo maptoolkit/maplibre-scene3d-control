@@ -225,9 +225,9 @@ map.addLayer({ id: "route", type: "line", source: "route", metadata: { "maptoolk
 
 The app does nothing else: it changes the data and the style of its layer as before, and the control follows. It works on generic bridges and [on landmarks](#roads-on-landmarks), there also without terrain.
 
-- **Which layers**: `line` layers on a GeoJSON source, without `line-pattern` and `line-gradient` and with an expression filter; others stay on the ground. A `symbol` layer along the line, such as arrows, can be marked as well: its symbols are left out on the bridges instead of lying in the valley.
+- **Which layers**: `line` layers on a GeoJSON source, without `line-pattern` and `line-gradient` and with an expression filter; others stay on the ground. A `symbol` layer along the line, such as arrows, can be marked as well: its symbols go onto the bridges too, at the distance they have on the ground, but counted anew on each bridge. That takes MapLibre GL JS 6.6; with an older one there are none on the bridges.
 - **Which bridge**: the one the line runs along, up to 10 m beside its edge, so a recorded track may wobble; it is moved onto the deck. A line that crosses below a bridge, or follows a street under an elevated road, stays on the ground. It does not leap between decks above each other, but stays on the one it has come up on.
-- **How it is drawn**: with the colour, width and dashes of its layer, as the style's lines are, but the parapet in front does not hide it. The rest of the line is a copy on a source of the control, `<layer id>:bridges_3d` right above the layer, which itself turns invisible (`line-opacity`) while a part of it is on a bridge. `queryRenderedFeatures` still finds it, along its course on the ground. Feature states do not reach the copy.
+- **How it is drawn**: with the colour, width and dashes of its layer, as the style's lines are, but the parapet in front does not hide it. The rest of the line is a copy on a source of the control, `<layer id>:bridges_3d` right above the layer (and `<layer id>:bridges_3d:raised` for symbols on the decks), which itself turns invisible (`line-opacity`) while a part of it is on a bridge. `queryRenderedFeatures` still finds it, along its course on the ground. Feature states do not reach the copy.
 - Tunnels do not change: there the line stays on the terrain above.
 
 ### Tunnels (`tunnels_3d`)

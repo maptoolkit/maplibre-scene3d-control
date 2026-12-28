@@ -970,7 +970,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const decks = () => layers.flatMap((layer) => layer.decks());
     const ways = () => layers[0].groundLines();
     if (this.appLines) this.removeAppLines();
-    const lines = (this.appLines = new AppLines({ prefix: this.options.idPrefix, decks, ways, isLegacyFilter }));
+    const lines = (this.appLines = new AppLines({ prefix: this.options.idPrefix, decks, ways, symbols: hasSymbolHeight(), isLegacyFilter }));
     for (const layer of layers) layer.onDecks = () => lines.renew();
     const order = map.getLayersOrder();
     map.addLayer(lines, order[Math.max(...layers.map(({ id }) => order.indexOf(id))) + 1]);
@@ -1017,7 +1017,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (!this.map || !this.styleReady()) return;
     if (this.map.getTerrain()) this.leaveOutLines();
     else this.showLines();
-    this.appLines?.renew();
+    this.appLines?.onTerrain();
   };
 
   /** The style's line layers of a source layer, with the filters they have without us. */
