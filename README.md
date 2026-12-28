@@ -239,18 +239,19 @@ tunnels_3d: {
   position: "road_label",        // default: with the trees, else the buildings, so that both cover the lines
   source: "mtk",                 // the default; a vector source of the style
   "source-layer": "road",        // the default
-  types: ["motorway", "railway"], // the kinds to build; all but "path" when missing
+  types: ["motorway", "railway"], // the kinds to build; all when missing
   tile_zoom: 14,                 // the default: tunnels in coarser tiles stay lines on the ground
   opacity: 1,                    // of the lines, on top of the style's own; 0 leaves the portals alone
   colors: { portal: "#e4e2dc", mouth: "#5d6170" },
 }
 ```
 
-- **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`. Pedestrian subways (`path`) are only built when `types` names them. Service roads never are, most of their tunnels being the lanes of a car park; both keep the style's lines.
+- **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`.
+- **Paths, stairs and service roads** (`path`, `steps`, `service`) run through the ground where the terrain rises more than 3 m over them: a cycleway through a mountain, a subway below the bank of a railway. The others keep the style's lines on the ground. In a city that is nearly all of them, short passages under level streets and through buildings, with nothing to run through. So do corridors inside buildings (`indoor`) and the lanes of a car park (`service: "parking_aisle"`). A passage of a station or a gallery that ends at another tunnel goes on level there.
 - **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A tunnel whose other end has not been in view goes on level.
 - **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none.
 - **Lines**: every `line` layer of the style on the same source layer that draws the tunnel, with its colour, width, gap, blur, offset and dashes at every zoom. `line-pattern` and `line-gradient` are not drawn.
-- On the ground, the style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
+- On the ground, the style's lines and arrows leave out these tunnels while the map has terrain (the arrows of paths and service roads stay); names and shields stay on the ground above.
 - **Lines of the app**, such as a route, go through the tunnels too once it marks them: see [Lines of the app on bridges](#lines-of-the-app-on-bridges).
 
 ### Aerial lifts (`lifts_3d`)
