@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBridges, type Bridge } from "../src/bridges/network";
-import type { BridgePiece, Point, Road } from "../src/bridges/types";
+import type { BridgeKind, BridgePiece, Ground, Point, Road } from "../src/bridges/types";
 
 const piece = (points: Point[], extra: Partial<BridgePiece> = {}): BridgePiece => ({ points, kind: "motorway", ...extra });
 const way = (points: Point[], family: Road["family"] = "road"): Road => ({ points, width: family === "path" ? 0 : 11, family });
@@ -192,6 +192,17 @@ describe("the heights of bridges", () => {
       expect(steepest(path)).toBeLessThan(0.15);
       expect(Math.abs(deckAt(path, 295, 6) - deckAt(road, 295, 0))).toBeLessThan(0.6);
     }
+  });
+
+  it("keep a path beside a road above a rise of the ground that is higher than the road's deck", () => {
+    const rise: Ground = (x, y) => (x <= 0 || x >= 200 ? 100 : y > 5 && x > 90 && x < 110 ? 106 : 95);
+    const along = (kind: BridgeKind, y: number): BridgePiece => ({ kind, points: [[0, y], [200, y]] }); // prettier-ignore
+    const bridges = buildBridges([along("primary", 0), along("path", 7)], rise);
+    const [road, path] = ["primary", "path"].map((kind) => bridges.find((b) => b.kind === kind)!);
+    expect(path.carried).toBe(true);
+    for (const s of path.stations.slice(1, -1)) expect(s.base + s.camber).toBeGreaterThan(s.ground);
+    // The road lies on the terrain as it is, and beyond the rise the path is at its height.
+    expect(path.stations[3].base).toBeCloseTo(road.stations[3].base);
   });
 
   it("raise a road that ends out of view over the path below it", () => {

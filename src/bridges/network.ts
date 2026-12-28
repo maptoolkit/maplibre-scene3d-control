@@ -1256,8 +1256,11 @@ function upperDecks(bridges: Bridge[]): Set<Bridge> {
 
 const sharesDeck = (kind: BridgeKind) => !!(BRIDGE_PROFILES[kind] as BridgeProfile).shares;
 
+/** A path beside a road's deck is this far (m) above a rise of the ground that is higher than the deck. */
+const OVER_RISE_M = 0.2;
+
 /** The height of a road's deck of this layer at a point on it, or for a path beside it; of several the one closest to `base` too. */
-type DeckAt = (kind: BridgeKind, s: { x: number; y: number; layer: number; base: number }) => { base: number; camber: number } | undefined;
+type DeckAt = (kind: BridgeKind, s: { x: number; y: number; layer: number; base: number }) => { base: number; camber: number; beside: boolean } | undefined;
 
 function roadDecks(bridges: Bridge[]): DeckAt {
   const grid = new Grid<{ host: Bridge; i: number; layers: Set<number> }>(24);
@@ -1270,7 +1273,7 @@ function roadDecks(bridges: Bridge[]): DeckAt {
   }
   return (kind, s) => {
     const beside = familyOf(kind) === "path" ? BRIDGE_PROFILES[kind].width / 2 + BESIDE_DECK_M : 0;
-    let best: { off: number; base: number; camber: number } | undefined;
+    let best: ({ off: number } & ReturnType<DeckAt>) | undefined;
     for (const { host, i, layers } of grid.near(s.x, s.y)) {
       const c = host.stations[i - 1];
       const d = host.stations[i];
@@ -1281,7 +1284,7 @@ function roadDecks(bridges: Bridge[]): DeckAt {
       const base = c.base + (d.base - c.base) * hit.t;
       const camber = c.camber + (d.camber - c.camber) * hit.t;
       const off = hit.d + Math.abs(base + camber - s.base);
-      if (!best || off < best.off) best = { off, base, camber };
+      if (!best || off < best.off) best = { off, base, camber, beside: hit.d > host.width / 2 };
     }
     return best;
   };
@@ -1297,7 +1300,13 @@ function shareDecks(bridges: Bridge[], deckAt: DeckAt, under: Set<Bridge>) {
     const on = bridge.stations.map((s) => deckAt(bridge.kind, s));
     if (on.filter(Boolean).length < bridge.stations.length / 2) continue;
     bridge.carried = true;
-    on.forEach((deck, i) => deck && Object.assign(bridge.stations[i], { base: deck.base, camber: deck.camber }));
+    on.forEach((deck, i) => {
+      if (!deck) return;
+      const s = bridge.stations[i];
+      // The road's deck lies on the terrain, what is beside it may be on a rise of its own.
+      const isBuried = deck.beside && i > 0 && i < on.length - 1 && deck.base + deck.camber < s.ground;
+      Object.assign(s, { base: isBuried ? s.ground + OVER_RISE_M - deck.camber : deck.base, camber: deck.camber });
+    });
     if (!on.includes(undefined)) continue;
     const { stations } = bridge;
     const steepest = partingOf(bridge);
