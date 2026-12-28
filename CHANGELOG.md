@@ -1,5 +1,23 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.15.0
+
+### Minor Changes
+
+- f523a40: The decks of generic bridges, beside and between the style's lines, have the colour that the style's layer `road_bridge_area` has on the flat map, and the light no longer changes it. What carries the decks takes the same colour, shaded as before. Without that layer decks are `hsl(45, 5%, 77%)`. `bridges_3d.colors` still replaces both.
+- 71dd940: Roads, railways, trams and paths that run side by side on one bridge are drawn as one bridge, no longer as one each. An outline around them in the tiles (`type: "bridge"`, OSM's `man_made=bridge`) tells that they belong together, one around each that they do not; where nobody mapped an outline, decks that touch are one. They share one height, a deck without parapets or gaps between them, and piers under the whole width.
+
+### Patch Changes
+
+- 1d89782: Bridges keep sensible heights in knots and at gorges. Decks that cross and are joined no longer lift each other round after round, stairs no longer drag the paths below them up, and a bridge whose end lies in the wall of a gorge goes on to its edge and is level. A path that comes from under a road stays below it instead of climbing onto its deck, one that runs on a deck stays there where a piece of it has no tag, and it leaves the deck without a jump. A road whose ends are out of view passes over the path below it. Pieces of a metre at the edge of a tile no longer leave a gap.
+- 1c42dd9: Monorails and suspension railways are bridges now, like light rail. Bridges are complete sooner after a zoom: on a map at rest the next rebuild no longer waits for a multiple of the last one. At a fork a deck goes on along its own road, not along the link road that leaves it. A deck no longer takes the colour of a road that crosses it, which left white rectangles on motorways, and tracks that a tile cuts side by side stay lines of their own.
+- 4d62cf4: Bridges are built faster: decks side by side, water below and the course of a deck are each looked at only once, and much less is made to be thrown away. They look exactly the same.
+- c695ca3: Bridges: footbridges with stairs in many short flights are whole. Flights and landings of a metre or two were taken for one point, which tore gaps into the stairs and bent their ends; they are now one stair per side, level on its landings. The deck rises only as high as the ways up to it allow, so no flight or path at its end drops like a cliff, a short path at its side leads into the building beside it, and no pier stands in a canal where the stairs meet a short deck.
+- f70b24f: A bridge of a road gets wider towards an end where MapLibre draws the road on the ground wider: near the camera of a tilted map it takes widths that depend on the kind of road for a higher zoom. Platforms on a bridge are at the height of the track beside them, if there is one all along; the others stay on the ground.
+- 855c11e: Bridges: a high railway bridge stands on the round arches of a viaduct only where the tiles say so (`structure: "viaduct"`). Without a type it is a plain girder on piers, like every other bridge.
+- 97ea02c: Bridges over wide rivers and harbours stand high enough for ships: 11 m above the water from 160 m of width on, less over narrower ones, as far as the slope from their ends allows. The height depends on the water below and not on how much of the bridge has loaded, so it stays when the map moves.
+- 7328f48: Roads and tracks beside a bridge no longer go missing after the map has moved. From zoom 16 on, MapLibre keeps its picture of the terrain's surface when a GeoJSON source gets new data; the control now has it drawn anew when its lines on the ground have changed.
+
 ## 0.14.0
 
 ### Minor Changes
