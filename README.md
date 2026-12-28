@@ -248,7 +248,7 @@ tunnels_3d: {
 
 - **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`. Pedestrian subways (`path`) are only built when `types` names them. Service roads never are, most of their tunnels being the lanes of a car park; both keep the style's lines.
 - **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A tunnel whose other end has not been in view goes on level.
-- **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none.
+- **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none. Nor has one where a street crosses above before the ground covers it.
 - **Lines**: every `line` layer of the style on the same source layer that draws the tunnel, with its colour, width, gap, blur, offset and dashes at every zoom. `line-pattern` and `line-gradient` are not drawn.
 - On the ground, the style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
 - **Lines of the app**, such as a route, go through the tunnels too once it marks them: see [Lines of the app on bridges](#lines-of-the-app-on-bridges).
