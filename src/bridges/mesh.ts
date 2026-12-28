@@ -1,11 +1,11 @@
 import { bar, finish, MeshBuilder as Builder, type Steps, type Vec, type Vertex } from "../mesh";
-import { beside, block, BRIDGE_PARTS, flareAt, FOOT, framesOf, SLAB, type Frame, type MeshBuilder, type Spread, type SpreadOf } from "./frames";
-import { BESIDE_DECK_M, closest, familyOf, Grid, type Bridge, type Family, type Station } from "./network";
+import { beside, block, BRIDGE_PARTS, flareAt, FOOT, framesOf, SLAB, type Course, type Frame, type MeshBuilder, type Spread, type SpreadOf } from "./frames";
+import { BESIDE_DECK_M, closestWithin, familyOf, Grid, type Bridge, type Family, type Station } from "./network";
 import { levelOf, sharesOutline } from "./groups";
 import { sidesOf, type Ribbon } from "../styleLines";
 import { placeTowers, runsOf, type Run, type Towers } from "./structures";
 import { addShared, onEdge, isDeckTruss, trussHeight, type Deck } from "./superstructure";
-import { BRIDGE_PROFILES, type BridgePart, type BridgeProfile, type BridgeStructure, type Point, type Road } from "./types";
+import { BRIDGE_PROFILES, type BridgeProfile, type BridgeStructure, type Point, type Road } from "./types";
 
 /** The style's lines lie this far above the deck. */
 const ABOVE_DECK = 0.03;
@@ -57,9 +57,6 @@ const PIER_STEP = 2;
 /** Below this height above the ground a pier would not show. */
 const PIER_MIN_HEIGHT = 2;
 
-/** Distances from the bridge's axis (left positive) and offsets from the deck, joined by a face from station to station. */
-type Strip = [from: [side: number, offset: number], to: [side: number, offset: number], out: [side: number, up: number], part: BridgePart];
-
 /** From the edge of a deck to that of the road or sidewalk beside it, and the height of that one. */
 interface Gap {
   width: number;
@@ -74,6 +71,10 @@ type Gaps = [left: Gap | undefined, right: Gap | undefined];
 
 /** The deck of a road ends this much (m) farther in where it has no parapet. */
 const rimOf = ({ spread }: Frame, { kind }: Bridge) => (spread ? BRIDGE_PROFILES[kind].parapet.width : 0);
+
+const SIDES = [1, -1] as const;
+const UP: Vec = [0, 0, 1];
+const DOWN: Vec = [0, 0, -1];
 
 /** Deck, girder, parapets and rails: a cross-section drawn along the bridge. */
 function addDeck(
@@ -92,29 +93,46 @@ function addDeck(
   const surface = (bridge.ramp && profile.ramp?.surface) || profile.surface;
   const web = half * 0.6;
   const lip = Math.min(0.2, depth - slab);
-  const common: Strip[] = [
-    [[-half + width, 0], [half - width, 0], [0, 1], surface],
-    [[-web, -depth], [web, -depth], [0, -1], "structure"],
-  ];
+  /** The corners of the cross-section on the left (1) or right (-1), from the middle of the surface outwards and down to the girder. */
+  const sectionOf = (f: Frame, s: 1 | -1, parapet: boolean) => {
+    const top = parapet ? height : 0;
+    // Without a parapet the deck of a road ends where the road does.
+    const edge = !parapet && f.spread ? half - width : half;
+    const surface = beside(f, s * (half - width), 0);
+    return {
+      parapet,
+      surface,
+      inner: parapet ? beside(f, s * (half - width), height) : surface,
+      top: beside(f, s * edge, top),
+      slab: beside(f, s * edge, -slab),
+      lip: beside(f, s * web, -slab - lip),
+      girder: beside(f, s * web, -depth),
+    };
+  };
+  type Section = ReturnType<typeof sectionOf>;
+  /** ... at the last frame, for the next stretch. */
+  let last: [i: number, left: Section, right: Section] | undefined;
   for (let i = 1; i < frames.length; i++) {
     const [a, b] = [frames[i - 1], frames[i]];
     // Tracks in a road are only the style's line on its deck, but the road may be drawn too narrow for them.
     if (onRoad[i - 1] && onRoad[i]) continue;
-    const strips = [...common];
-    ([1, -1] as const).forEach((s, k) => {
+    const from = SIDES.map((s, k) => {
       const parapet = parapets[i - 1][k] && parapets[i][k];
-      const top = parapet ? height : 0;
-      if (parapet) strips.push([[s * (half - width), 0], [s * (half - width), height], [-s, 0], "structure"]);
-      // Without a parapet the deck of a road ends where the road does.
-      const edge = !parapet && a.spread ? half - width : half;
-      strips.push([[s * (half - width), top], [s * edge, top], [0, 1], parapet ? "structure" : surface]);
-      strips.push([[s * edge, top], [s * edge, -slab], [s, 0], "structure"]);
-      strips.push([[s * edge, -slab], [s * web, -slab - lip], [0, -1], "structure"]);
-      strips.push([[s * web, -slab - lip], [s * web, -depth], [s, 0], "structure"]);
+      const known = last?.[0] === i - 1 ? last[(k + 1) as 1 | 2] : undefined;
+      return known?.parapet === parapet ? known : sectionOf(a, s, parapet);
     });
-    for (const [p, q, [side, up], part] of strips) {
-      const out: Vec = [a.left[0] * side, a.left[1] * side, up];
-      mesh.quad(beside(a, ...p), beside(a, ...q), beside(b, ...q), beside(b, ...p), out, part);
+    const to = SIDES.map((s, k) => sectionOf(b, s, from[k].parapet));
+    last = [i, to[0], to[1]];
+    mesh.quad(from[1].surface, from[0].surface, to[0].surface, to[1].surface, UP, surface);
+    mesh.quad(from[1].girder, from[0].girder, to[0].girder, to[1].girder, DOWN, "structure");
+    for (const k of [0, 1]) {
+      const [p, q, s] = [from[k], to[k], SIDES[k]];
+      const out: Vec = [a.left[0] * s, a.left[1] * s, 0];
+      if (p.parapet) mesh.quad(p.surface, p.inner, q.inner, q.surface, [-out[0], -out[1], 0], "structure");
+      mesh.quad(p.inner, p.top, q.top, q.inner, UP, p.parapet ? "structure" : surface);
+      mesh.quad(p.top, p.slab, q.slab, q.top, out, "structure");
+      mesh.quad(p.slab, p.lip, q.lip, q.slab, DOWN, "structure");
+      mesh.quad(p.lip, p.girder, q.girder, q.lip, out, "structure");
     }
     // Between a sidewalk and the road beside it, and between all else on one bridge.
     ([1, -1] as const).forEach((s, k) => {
@@ -133,8 +151,7 @@ function addDeck(
 const isInRoad = ({ carried, kind }: Bridge, { host }: Station) => familyOf(kind) === "track" && (carried || (!!host && familyOf(host.kind) === "road"));
 
 /** The course of the style's lines on a deck, or where it would be: `bare`. */
-export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"], bare = false, spread?: Spread): Ribbon {
-  const { frames } = framesOf(bridge, spread);
+export function deckRibbon(bridge: Bridge, looks: Ribbon["looks"], bare = false, spread?: Spread, { frames } = framesOf(bridge, spread)): Ribbon {
   const sides = sidesOf(bridge.stations).map(([x, y], i): Point => {
     const f = flareAt(bridge, bridge.stations[i].at);
     return [x * f, y * f];
@@ -386,6 +403,7 @@ function addRopes(mesh: MeshBuilder, { half, at }: Deck, { from, to }: Run) {
 /** What is left beside the cables is no stretch of its own up to this length (m). */
 const SHORT_PART = 10;
 
+type Spot = Pick<Frame, "x" | "y">;
 /** A stretch between two stations, as others see it. */
 interface Segment {
   owner: Bridge;
@@ -412,13 +430,15 @@ export function* meshSteps(
   spreadOf: SpreadOf = () => undefined,
   towersOf = placeTowers(bridges),
   isWater: (p: Point) => boolean = () => false,
+  /** The course of a bridge, if it is known already. */
+  courseOf: (bridge: Bridge) => Course | undefined = () => undefined,
 ): Steps<Float32Array> {
   const mesh = new Builder(BRIDGE_PARTS);
   const all = bridges.map((bridge): Deck => {
     const spread = spreadOf(bridge);
     const half = spread ? spread.half + BRIDGE_PROFILES[bridge.kind].parapet.width : bridge.width / 2;
     const runs = runsOf(bridge).map((run) => ({ ...run, towers: towersOf(bridge, run) }));
-    return { bridge, half, runs, ...framesOf(bridge, spread) };
+    return { bridge, half, runs, ...(courseOf(bridge) ?? framesOf(bridge, spread)) };
   });
 
   // Tracks and carriageways side by side, ramps joining: no parapet where another deck goes on.
@@ -449,17 +469,17 @@ export function* meshSteps(
         ({ owner, half, a, b, station }) =>
           familyOf(owner.kind) === "road" &&
           levelOf(station.layer) === levelOf(bridge.stations[i].layer) &&
-          closest([f.x, f.y], [a.x, a.y], [b.x, b.y]).d < half - RAIL_M,
+          (closestWithin(f, a, b, half)?.d ?? Infinity) < half - RAIL_M,
       );
   const onRoad = new Map(all.map(({ bridge, frames }) => [bridge, frames.map((f, i) => isOnRoad(bridge, f, i))]));
   // Beside the road such a track has a deck.
   for (const { deck, i } of inRoad) if (!onRoad.get(deck.bridge)![i - 1] || !onRoad.get(deck.bridge)![i]) put(deck, i);
   const isEdge = (bridge: Bridge, f: Frame, side: number) => {
-    const [x, y, base, offset] = beside(f, side, 0);
-    for (const { owner, half, a, b } of grid.near(x, y)) {
+    const p = { x: f.x + f.left[0] * side, y: f.y + f.left[1] * side };
+    for (const { owner, half, a, b } of grid.near(p.x, p.y)) {
       if (owner === bridge) continue;
-      const { t, d } = closest([x, y], [a.x, a.y], [b.x, b.y]);
-      if (d < half + 0.3 && Math.abs(a.base + a.deck + (b.base + b.deck - a.base - a.deck) * t - base - offset) < 1.5) return false;
+      const hit = closestWithin(p, a, b, half + 0.3);
+      if (hit && hit.d < half + 0.3 && Math.abs(a.base + a.deck + (b.base + b.deck - a.base - a.deck) * hit.t - f.base - f.deck) < 1.5) return false;
     }
     return true;
   };
@@ -507,7 +527,7 @@ export function* meshSteps(
     let load: { left: number; right: number; ground: number } | undefined;
     for (const { owner, half: other, a, b, station } of guests.near(f.x, f.y)) {
       if (station.host !== bridge || owner === bridge) continue;
-      const { t, d } = closest([f.x, f.y], [a.x, a.y], [b.x, b.y]);
+      const { t, d } = closestWithin(f, a, b, Infinity)!;
       const [x, y] = [a.x + (b.x - a.x) * t - f.x, a.y + (b.y - a.y) * t - f.y];
       // Not one that ends before it gets here, nor one that is higher or lower.
       if (Math.abs(x * f.dir[0] + y * f.dir[1]) > 0.3 * d + 1 || Math.abs(a.base + a.deck - f.base - f.deck) > 2) continue;
@@ -519,23 +539,30 @@ export function* meshSteps(
   };
 
   const roadCell = 24;
-  const roadGrid = new Grid<{ a: Point; b: Point; width: number }>(roadCell);
+  const roadGrid = new Grid<{ a: Spot; b: Spot; width: number }>(roadCell);
   if (bridges.length)
     for (const { points, width } of roads)
       for (let i = 1; i < points.length; i++) {
         const [p, q] = [points[i - 1], points[i]];
         const n = Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 16);
-        const on = (k: number): Point => [p[0] + ((q[0] - p[0]) * k) / n, p[1] + ((q[1] - p[1]) * k) / n];
-        for (let k = 0; k < n; k++) roadGrid.add(...on(k + 0.5), { a: on(k), b: on(k + 1), width });
+        const on = (k: number): Spot => ({ x: p[0] + ((q[0] - p[0]) * k) / n, y: p[1] + ((q[1] - p[1]) * k) / n });
+        for (let k = 0, a = on(0); k < n; k++) {
+          const [middle, b] = [on(k + 0.5), on(k + 1)];
+          roadGrid.add(middle.x, middle.y, { a, b, width });
+          a = b;
+        }
       }
   /** Whether a pier at `f` would stand on a road or go through a deck below. */
   const blocked = (bridge: Bridge, f: Frame, halfWidth: number, thick: number, underside: number) =>
     [-halfWidth, 0, halfWidth].some((side) => {
-      const p: Point = [f.x - f.dir[1] * side, f.y + f.dir[0] * side];
-      const within = (a: Point, b: Point, width: number) => closest(p, a, b).d < width / 2 + thick + PIER_GAP;
-      for (const { a, b, width } of roadGrid.near(...p)) if (within(a, b, width)) return true;
-      for (const { owner, half, a, b } of grid.near(...p))
-        if (owner !== bridge && a.base + a.deck < underside && within([a.x, a.y], [b.x, b.y], half * 2)) return true;
+      const p = { x: f.x - f.dir[1] * side, y: f.y + f.dir[0] * side };
+      const within = (a: Spot, b: Spot, width: number) => {
+        const most = width / 2 + thick + PIER_GAP;
+        const hit = closestWithin(p, a, b, most);
+        return !!hit && hit.d < most;
+      };
+      for (const { a, b, width } of roadGrid.near(p.x, p.y)) if (within(a, b, width)) return true;
+      for (const { owner, half, a, b } of grid.near(p.x, p.y)) if (owner !== bridge && a.base + a.deck < underside && within(a, b, half * 2)) return true;
       return false;
     });
 

@@ -29,9 +29,15 @@ export class MeshBuilder<Part extends string> {
   /** Two triangles a-b-c-d, lit from the side `out` points to. */
   quad(a: Vertex, b: Vertex, c: Vertex, d: Vertex, out: Vec, part: Part) {
     // The diagonals: unlike two sides they give a normal when one side has no length.
-    const [ux, uy, uz] = [c[0] - a[0], c[1] - a[1], c[2] + c[3] - a[2] - a[3]];
-    const [vx, vy, vz] = [d[0] - b[0], d[1] - b[1], d[2] + d[3] - b[2] - b[3]];
-    const [nx, ny, nz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const ux = c[0] - a[0];
+    const uy = c[1] - a[1];
+    const uz = c[2] + c[3] - a[2] - a[3];
+    const vx = d[0] - b[0];
+    const vy = d[1] - b[1];
+    const vz = d[2] + d[3] - b[2] - b[3];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
     const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (length < 1e-6) return;
     const scale = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / length;
@@ -41,25 +47,22 @@ export class MeshBuilder<Part extends string> {
       this.data = grown;
     }
     const index = this.parts.indexOf(part);
-    const normal: Vec = [nx * scale, ny * scale, nz * scale];
-    this.put(a, normal, index);
-    this.put(b, normal, index);
-    this.put(c, normal, index);
-    this.put(a, normal, index);
-    this.put(c, normal, index);
-    this.put(d, normal, index);
+    const x = nx * scale;
+    const y = ny * scale;
+    const z = nz * scale;
+    for (const p of [a, b, c, a, c, d]) this.put(p, x, y, z, index);
   }
 
-  private put(p: Vertex, normal: Vec, index: number) {
+  private put(p: Vertex, nx: number, ny: number, nz: number, index: number) {
     const { data } = this;
     let n = this.length;
     data[n++] = p[0];
     data[n++] = p[1];
     data[n++] = p[2];
     data[n++] = p[3];
-    data[n++] = normal[0];
-    data[n++] = normal[1];
-    data[n++] = normal[2];
+    data[n++] = nx;
+    data[n++] = ny;
+    data[n++] = nz;
     data[n++] = index;
     data[n++] = p[4] ?? 0;
     data[n++] = p[5] ?? 0;

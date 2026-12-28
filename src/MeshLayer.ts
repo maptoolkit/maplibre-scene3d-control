@@ -1,5 +1,6 @@
 import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
+import { areaOf, type Area } from "./area";
 import type { Ground, Point } from "./bridges/types";
 import { VERTEX_FLOATS, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
@@ -120,6 +121,8 @@ interface Reads {
   cuts: Map<string, { cutter?: Cutter; pieces: WeakMap<TileFeature, Piece[]> }>;
 }
 const reads = new WeakMap<MaplibreMap, Reads>();
+/** Polygons of water, ready to be asked for points: a build does so for ships, towers and piers, and the next one reads the same tiles. */
+const waters = new WeakMap<Point[][], Area>();
 /** The filters MapLibre has checked already. */
 const checked = new Set<string>();
 
@@ -141,21 +144,27 @@ export type TileFeature = ReturnType<MaplibreMap["querySourceFeatures"]>[number]
 export function clipLine(line: Point[], [x0, y0, x1, y1]: [number, number, number, number]): { points: Point[]; cut: [boolean, boolean] }[] {
   const out: { points: Point[]; cut: [boolean, boolean] }[] = [];
   let run: { points: Point[]; cut: [boolean, boolean] } | undefined;
+  const isInside = (p: Point) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
   for (let i = 1; i < line.length; i++) {
-    const [a, b] = [line[i - 1], line[i]];
-    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-    let [from, to] = [0, 1];
-    for (const [p, q] of [
-      [-dx, a[0] - x0],
-      [dx, x1 - a[0]],
-      [-dy, a[1] - y0],
-      [dy, y1 - a[1]],
-    ]) {
-      if (p === 0) {
-        if (q < 0) to = -1;
-      } else if (p < 0) from = Math.max(from, q / p);
-      else to = Math.min(to, q / p);
-    }
+    const a = line[i - 1];
+    const b = line[i];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    let from = 0;
+    let to = 1;
+    // Most lie all inside.
+    if (!(isInside(a) && isInside(b)))
+      for (const [p, q] of [
+        [-dx, a[0] - x0],
+        [dx, x1 - a[0]],
+        [-dy, a[1] - y0],
+        [dy, y1 - a[1]],
+      ]) {
+        if (p === 0) {
+          if (q < 0) to = -1;
+        } else if (p < 0) from = Math.max(from, q / p);
+        else to = Math.min(to, q / p);
+      }
     if (from >= to) {
       run = undefined;
       continue;
@@ -545,33 +554,20 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       ["!=", ["get", "intermittent"], 1],
       ...(types ? [["in", ["get", "type"], ["literal", types]]] : []),
     ] as never;
-    let polygons: { box: [number, number, number, number]; rings: number[][][] }[] | undefined;
+    let areas: Area[] | undefined;
     const load = () =>
       this.query(scope, filter, "water").flatMap(({ geometry }) =>
-        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((rings: number[][][]) => {
-          const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
-          for (const [x, y] of rings[0]) {
-            box[0] = Math.min(box[0], x);
-            box[1] = Math.min(box[1], y);
-            box[2] = Math.max(box[2], x);
-            box[3] = Math.max(box[3], y);
-          }
-          return { box, rings };
+        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((rings: Point[][]) => {
+          let area = waters.get(rings);
+          if (!area) waters.set(rings, (area = areaOf(rings)));
+          return area;
         }),
       );
     return (p) => {
-      polygons ??= load();
+      areas ??= load();
+      if (!areas.length) return false;
       const { lng, lat } = scope.toLngLat(p);
-      return polygons.some(({ box, rings }) => {
-        if (lng < box[0] || lng > box[2] || lat < box[1] || lat > box[3]) return false;
-        let inside = false;
-        for (const ring of rings)
-          for (let i = 1; i < ring.length; i++) {
-            const [[ax, ay], [bx, by]] = [ring[i - 1], ring[i]];
-            if (ay > lat !== by > lat && lng < ax + ((lat - ay) / (by - ay)) * (bx - ax)) inside = !inside;
-          }
-        return inside;
-      });
+      return areas.some(({ has }) => has([lng, lat]));
     };
   }
 
