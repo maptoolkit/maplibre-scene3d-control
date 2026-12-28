@@ -1,5 +1,38 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.17.0
+
+### Minor Changes
+
+- 7fb6de4: The decks of all kinds of bridges have the same colour. Styles bring colours per kind of way in `bridges_3d.colors` (`motorway`, `ramp`, `path`), which left paths darker than railways; these and `ballast` are no longer read. `bridges_3d.colors.deck` sets one colour for all decks, by default it is still that of the style's layer `road_bridge_area`.
+- b8c704a: Tunnels of paths, stairs and service roads run through the ground as well, wherever the terrain rises more than 3 m over them: a cycleway through a mountain, a subway below the bank of a railway. The short passages under level streets, through buildings and in stations stay on the ground, also with `types: ["path"]` and in a style without anything in 3D, where all paths went below before.
+- 12ac8b6: A tunnel that begins right at the end of a bridge gets its portal as well, as at the Landwasser viaduct or along the motorways of Liguria: at the height of the deck, which leads into it. Where only a short piece of ground lies between a bridge and a tunnel, the portal no longer stands below the end of the deck, and the deck goes on all the way to it.
+
+### Patch Changes
+
+- a51a874: Parapets, and the deck between the ways of one bridge:
+
+  - Two ways in one outline have a deck between them up to a gap of 16 m, no longer depending on where the map's centre is. Bridges farther apart have their parapets.
+  - That deck goes on to the abutment where the outline is drawn a little short.
+  - A parapet stays where a branch only begins on the deck or a way ends at it: a switch on a viaduct has its parapets on both sides.
+  - No parapet of a path stands across a road on the ground, and a path beside a road's deck stays above a rise of the terrain.
+
+- f05e21a: Ends and heights of bridges:
+
+  - A path no longer starts high in the air after the map has moved: a height remembered from another view does not lift its end off the ground.
+  - A path beside a road's bridge no longer rises to another road that passes above its end.
+  - A ramp stays above the bridge it crosses where the edge of a tile cuts it right there.
+  - Two bridges with only a few metres of ground between them go straight on instead of dipping to the ground.
+  - A small road that goes on as a path reaches the top of the bank too, and no end lies in an underpass behind the bridge.
+  - Stairs that lead up to the middle of a footbridge reach its deck.
+  - A footbridge that leads into the upper floor of a building stays up there.
+  - The deck beyond a bridge stops before a road that crosses or joins at about the same height, a link road's before its main road, and the deck of tram tracks goes no farther than that of the road they run in.
+  - The flights of a stair tower go up one after the other instead of all to the same height.
+  - A bridge that goes on as a tunnel above the ground, such as a monorail through a terminal, stays up at that end.
+
+- dbdc4b6: Names on bridges keep clear of other decks: those of a deck that lies under another one move aside or are left out instead of showing on top of the upper deck, and the name of a street that a low deck crosses no longer shows on that deck.
+- 0187d02: Fix portals of tunnels that stood on a street crossing above.
+
 ## 0.16.0
 
 ### Minor Changes
