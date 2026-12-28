@@ -31,6 +31,9 @@ const ON_GROUND = [
   ["in", ["get", "type"], ["literal", [...Object.keys(ROAD_WIDTHS), "path"]]],
 ] as never;
 
+/** To about 1 cm: what is worked out around another middle of the map differs far behind that, and would count as a change. */
+const rounded = (degrees: number) => Math.round(degrees * 1e7) / 1e7;
+
 /** Names and shields that go along a line. */
 const LINES = ["==", ["geometry-type"], "LineString"] as unknown as FilterSpecification;
 /** The decks whose landmark is on the map. */
@@ -87,7 +90,7 @@ export class Takeover {
       properties: features.map(({ properties }) => ({ ...properties })),
       features: features.flatMap((feature) => {
         const rest = cut(feature).flatMap(({ points }) => without(points).rest);
-        const coordinates = rest.map((line) => line.map((p) => scope.toLngLat(p).toArray()));
+        const coordinates = rest.map((line) => line.map((p) => scope.toLngLat(p).toArray().map(rounded)));
         // A plain object: the properties MapLibre hands out have no prototype, and its worker takes only those with one.
         return coordinates.length
           ? [{ type: "Feature" as const, properties: { ...feature.properties }, geometry: { type: "MultiLineString" as const, coordinates } }]
