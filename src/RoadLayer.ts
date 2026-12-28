@@ -116,6 +116,11 @@ export class Takeover {
   }
 }
 
+/** What a build of roads notes beside its mesh. */
+export interface RoadsMade {
+  courses?: DeckCourse[];
+}
+
 /** What bridges and tunnels share: the roads on the ground around them, and heights that hold when an end goes out of view. */
 export abstract class RoadLayer<Part extends string, P extends Piece> extends MeshLayer<Part, P> {
   /** Heights seen so far, by kind and place. */
@@ -210,8 +215,22 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
     return this.shown ? this.drawnCourses : [];
   }
 
-  /** Called when other decks are on the map. */
-  onDecks?: () => void;
+  private onDecks?: () => void;
+  /** Calls `onDecks` when other decks are on the map. A build elsewhere gives them only from now on. */
+  watchDecks(onDecks: () => void) {
+    this.onDecks = onDecks;
+    if (this.tiles.remote) this.schedule();
+  }
+
+  protected wantsCourses() {
+    return !!this.onDecks;
+  }
+  protected made(courses: boolean): RoadsMade {
+    return { courses: courses ? this.courses : undefined };
+  }
+  protected take({ courses = [] }: RoadsMade) {
+    this.courses = courses;
+  }
 
   protected drawn() {
     this.drawnCourses = this.courses;

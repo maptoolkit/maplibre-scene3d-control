@@ -1,10 +1,11 @@
-import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { areaOf, type Area } from "./area";
+import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
-import { VERTEX_FLOATS, type Steps } from "./mesh";
+import { finish, VERTEX_FLOATS, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
 import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
+import type { Built } from "./worker/protocol";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -33,6 +34,32 @@ export interface TileOptions {
   lines?: () => StyleLines;
   /** `false`: only the lines of the style over and under the terrain, nothing built around them. */
   models?: boolean;
+  /** Builds the mesh elsewhere. */
+  remote?: Remote;
+}
+
+/** Builds for the layers beside the map's own thread. */
+export interface Remote {
+  /**
+   * Asks for a build. `false` where it cannot, and `undefined` as the answer where it failed: the layer builds itself then.
+   * Without `built` nothing has changed. `lines` have the rows that the ribbons name.
+   */
+  request(layer: string, wish: RemoteWish, answer: (done?: RemoteDone) => void): boolean;
+  remove(layer: string): void;
+  /** Whether it takes the builds. */
+  readonly isWorking: boolean;
+}
+export interface RemoteWish {
+  lines?: StyleLines;
+  sources: string[];
+  /** Whether the courses of the decks are needed. */
+  courses: boolean;
+}
+export interface RemoteDone {
+  built?: Built;
+  made?: unknown;
+  lines?: StyleLines;
+  took: number;
 }
 
 /** A line as one tile holds it. */
@@ -296,6 +323,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     clearTimeout(this.timer);
     clearTimeout(this.next);
     this.timer = this.work = undefined;
+    this.asking = undefined;
+    this.tiles.remote?.remove(this.id);
     this.stale = false;
     map.off("sourcedata", this.onSourceData);
     map.off("data", this.onChange);
@@ -400,21 +429,73 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private next?: ReturnType<typeof setTimeout>;
   private stale = false;
 
-  private schedule = () => {
+  /** The build asked for elsewhere, until its answer comes. */
+  private asking?: object;
+
+  /** Asks for a build elsewhere; `false` if this layer has to do it itself. */
+  private ask(): boolean {
+    const { remote, source } = this.tiles;
+    if (!remote) return false;
+    const asking = (this.asking = {});
+    const wish = { lines: this.tiles.lines?.(), sources: [source, ...this.otherSources()], courses: this.wantsCourses() };
+    const isAsked = remote.request(this.id, wish, (done) => {
+      if (this.asking !== asking) return;
+      this.asking = undefined;
+      if (!done) {
+        this.took = 0;
+        this.advance((this.work = this.rebuild()));
+        return;
+      }
+      this.took = done.took;
+      if (done.built) this.put(done.built, done.lines, done.made);
+      else if (done.made !== undefined) {
+        this.take?.(done.made);
+        this.drawn?.();
+      }
+      if (this.stale) {
+        this.stale = false;
+        this.schedule();
+      }
+    });
+    if (!isAsked) this.asking = undefined;
+    return isAsked;
+  }
+
+  /** What a build notes for the map beside the mesh, and the way back: they may lie in different threads. */
+  protected made?(courses: boolean): unknown;
+  protected take?(made: unknown): void;
+  protected wantsCourses(): boolean {
+    return false;
+  }
+
+  /** In a worker: where a build goes instead of onto the map. */
+  private onBuilt?: (built: Built) => void;
+  /** Builds for a map elsewhere, of which `map` is a view; whether there was anything to do. */
+  buildFor(map: MaplibreMap): { built?: Built; made: (courses: boolean) => unknown } {
+    let built: Built | undefined;
+    this.map = map;
+    this.onBuilt = (result) => (built = result);
+    finish(this.rebuild());
+    return { built, made: (courses) => this.made?.(courses) };
+  }
+
+  protected schedule = () => {
     const now = performance.now();
     if (this.timer !== undefined && this.due <= now + REBUILD_MS) return;
     // Nothing more to wait for: a bridge that is still missing would be so for seconds on a map at rest.
     const ready = !!this.map?.areTilesLoaded() && !this.map.isMoving();
-    const pause = ready ? REBUILD_MS : Math.max(REBUILD_MS, this.took * REBUILD_PAUSE);
+    // A build elsewhere does not hold up the map.
+    const pause = ready ? REBUILD_MS : Math.max(REBUILD_MS, this.took * (this.tiles.remote?.isWorking ? 1 : REBUILD_PAUSE));
     if (this.timer !== undefined && this.due <= now + pause) return;
     clearTimeout(this.timer);
     this.due = now + pause;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.work) {
+      if (this.work || this.asking) {
         this.stale = true;
         return;
       }
+      if (this.ask()) return;
       this.took = 0;
       this.advance((this.work = this.rebuild()));
     }, pause);
@@ -449,7 +530,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const terrain = map?.getTerrain();
     const flat = !terrain;
     const exaggeration = terrain ? (terrain.exaggeration ?? 1) : +this.onFlat;
-    if (!map || !gl || !exaggeration || !map.getSource(this.tiles.source)) return;
+    if (!map || !(gl || this.onBuilt) || !exaggeration || !map.getSource(this.tiles.source)) return;
     const origin = MercatorCoordinate.fromLngLat(map.getCenter());
     const scale = origin.meterInMercatorCoordinateUnits();
     const toMercator = ([x, y]: Point): Point => [origin.x + x * scale, origin.y - y * scale];
@@ -507,8 +588,18 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     yield;
     const ribbons = lines && buildRibbons(this.ribbons, lines);
     yield;
+    const result: Built = { mesh, ribbons, origin: [origin.x, origin.y], flat };
+    if (this.onBuilt) this.onBuilt(result);
+    else this.put(result, lines);
+  }
+
+  /** Puts a build on the map; `made` comes with one from elsewhere. */
+  private put({ mesh, ribbons, origin, flat }: Built, lines?: StyleLines, made?: unknown) {
+    const { map, gl } = this;
+    if (!map || !gl) return;
+    if (made !== undefined) this.take?.(made);
     if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
-    this.origin = origin;
+    this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
     this.drawn?.();
     this.count = mesh.length / VERTEX_FLOATS;
@@ -556,7 +647,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     let areas: Area[] | undefined;
     const load = () =>
       this.query(scope, filter, "water").flatMap(({ geometry }) =>
-        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((rings: Point[][]) => {
+        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((polygon) => {
+          const rings = polygon as Point[][];
           let area = waters.get(rings);
           if (!area) waters.set(rings, (area = areaOf(rings)));
           return area;

@@ -115,11 +115,11 @@ export class StyleLines {
   readonly hasRoutes: boolean;
 
   constructor(
-    layers: LineLayerSpecification[],
-    private readonly globalState: Record<string, unknown> = {},
+    readonly spec: LineLayerSpecification[],
+    readonly globalState: Record<string, unknown> = {},
   ) {
     const keys = new Set<string>();
-    const drawn = layers.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
+    const drawn = spec.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
     this.hasRoutes = drawn.some(isRouteLayer);
     const json = JSON.stringify(drawn);
     this.usesState = json.includes('"global-state"');
@@ -184,6 +184,14 @@ export class StyleLines {
 
   get size(): number {
     return this.entries.length;
+  }
+
+  /** The rows from one on, and the way to give them to lines of the same layers in another thread. */
+  rowsFrom(row: number): { layer: number; look: Look }[] {
+    return this.entries.slice(row);
+  }
+  addRows(rows: { layer: number; look: Look }[]) {
+    this.entries.push(...rows);
   }
 
   /**

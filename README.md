@@ -77,7 +77,12 @@ The file name of the bundled library carries its version, so a new release is a 
 | `minzoom`          | `number`                            | `12`                   | Zoom from which the 3D library is loaded. The buildings source has no tiles below 12.                                                                                  |
 | `modelBase`        | `string`                            | document base URL      | Base for relative model URLs.                                                                                                                                          |
 | `library`          | `() => Promise<Scene3dLibrary>`     | the bundled 3D library | Loads the 3D library. Default: `import("@maptoolkit/maplibre-3d-layers")`, in the standalone build the copy next to it. Pass a loader to use another build or version. |
+| `worker`           | `boolean`                           | `true`                 | Build bridges, tunnels and lifts in a Web Worker instead of on the map's thread, see [Web Worker](#web-worker).                                                        |
 | `idPrefix`         | `string`                            | `"scene3d-"`           | Prefix of the source and layer ids the control adds.                                                                                                                   |
+
+### Web Worker
+
+Bridges, tunnels and aerial lifts are built from the tiles on the map, again and again while it moves. A Web Worker does that, so that the map stays smooth on phones as well. It is part of the bundle and starts from a `blob:` URL: a page with a Content Security Policy needs `worker-src blob:`, as MapLibre itself does for its own. Where there is no worker the control builds on the map's thread, with the same result.
 
 ## Methods
 
