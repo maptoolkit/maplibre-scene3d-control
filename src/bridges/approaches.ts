@@ -31,9 +31,11 @@ const NEAR = 8;
 const FAR = 24;
 /** A bank is looked for this far (m), if one can see farther than that. */
 const REACH = LONGEST + FAR / 2;
-/** Over a road that crosses or joins it goes on only up a bank higher than this (m). */
+/** Over a road that crosses or joins it goes on only up a bank higher (m) or steeper (m per m) than this. */
 const KERB = 1;
 const PATH_KERB = 1.5;
+const KERB_GRADE = 0.09;
+const PATH_KERB_GRADE = 0.12;
 /** A link road runs into its main road where the two overlap by this much (m). */
 const OVERLAP_M = 1.5;
 /** An end lies in a pit if the ground is this much (m) lower than the edge before it. */
@@ -307,12 +309,20 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
   const shorter = (i: number, length: number, limit: number) => {
     if (length <= limit) return length;
     const [low, high] = [Math.max(0, limit), length].map((at) => heights[i]?.[Math.round(at / STEP)] ?? 0);
-    return high - low > (familyOf(ends[i].kind) === "path" ? PATH_KERB : KERB) ? length : Math.max(0, limit);
+    const isPath = familyOf(ends[i].kind) === "path";
+    const climb = (high - low) / (length - Math.max(0, limit));
+    return high - low > (isPath ? PATH_KERB : KERB) || climb > (isPath ? PATH_KERB_GRADE : KERB_GRADE) ? length : Math.max(0, limit);
   };
-  const reached = walks.map(({ edge }, i) => {
-    const level = lengths[i] < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
-    // A road that crosses or joins is about as high as this one, unless the terrain has fallen into something there.
-    return shorter(i, Math.max(level, ...besides[i].map((j) => tops[j])), edge);
+  const wanted = lengths.map((length, i) => {
+    const level = length < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
+    return Math.max(level, ...besides[i].map((j) => tops[j]));
+  });
+  // A road that crosses or joins is about as high as this one, unless the terrain has fallen into something there.
+  const alone = walks.map(({ edge }, i) => shorter(i, wanted[i], edge));
+  // What a road beside it crosses on its deck, a way crosses too.
+  const reached = wanted.map((length, i) => {
+    const roads = alone[i] < length && ends[i].kind !== "tram" ? beside(ends[i]).filter((j) => familyOf(ends[j].kind) === "road") : [];
+    return Math.min(length, Math.max(alone[i], ...roads.map((j) => alone[j])));
   });
   return walks.map(({ line }, i) => {
     let length = reached[i];
