@@ -246,6 +246,47 @@ describe("the heights of bridges", () => {
     for (const b of bridges) expect(deckAt(b, 0, 0)).toBeGreaterThan(8);
   });
 
+  it("keep a railway up that goes on through a building", () => {
+    const over: Point[] = [[0, 0], [300, 0]]; // prettier-ignore
+    const pieces = [piece(over, { kind: "light_rail", layer: 2 }), piece([[270, -60], [270, 60]], { layer: 1 })]; // prettier-ignore
+    const inside: Road = { points: [[300, 0], [380, 0]], width: 0, family: "track" }; // prettier-ignore
+    const end = (passages: Road[]) => {
+      const rail = buildBridges(pieces, flat, undefined, [], undefined, undefined, passages).find(({ kind }) => kind === "light_rail")!;
+      return deckAt(rail, 300, 0);
+    };
+    expect(end([])).toBeCloseTo(0);
+    expect(end([inside])).toBeGreaterThan(5);
+  });
+
+  it("go up a stair tower flight by flight, where these lie above each other", () => {
+    // As beside the Rio-Antirrio Bridge: the landings and flights of three layers in the same two places.
+    const [a, b, c, d]: Point[] = [[0, 0], [3, 0], [3, 3], [0, 3]]; // prettier-ignore
+    const flight = (points: Point[], layer: number) => piece(points, { kind: "steps", layer });
+    const landing = (points: Point[], layer: number) => piece(points, { kind: "path", layer });
+    const pieces = [
+      flight([a, b], 1),
+      landing([b, [4, 0], [4, 3], c], 1),
+      flight([c, d], 1),
+      landing([d, [-1, 3], [-1, 0], a], 2),
+      flight([a, b], 2),
+      landing([b, [4, 0], [4, 3], c], 2),
+      flight([c, d], 2),
+      piece([d, [0, 200]], { kind: "path", layer: 3, meets: [undefined, 9] }),
+    ];
+    const bridges = buildBridges(pieces, flat);
+    const flights = bridges
+      .filter(({ kind }) => kind === "steps")
+      .map(({ stations: [s, ...rest] }) => [s, rest[rest.length - 1]].map(({ base, camber }) => base + camber));
+    const heights = flights.map((ends) => ends.sort((p, q) => p - q)).sort(([p], [q]) => p - q);
+    expect(heights).toHaveLength(4);
+    expect(heights[0][0]).toBeCloseTo(0);
+    // Each begins where the last one ended, and goes up.
+    heights.forEach(([low, high], i) => {
+      expect(high).toBeGreaterThan(low + 0.5);
+      if (i) expect(low).toBeCloseTo(heights[i - 1][1], 1);
+    });
+  });
+
   it("keep a path up that leads into the upper floor of a building", () => {
     const stairs = piece(line([0, 0], [-16, 0]), { kind: "steps" });
     const path = piece(line([0, 0], [60, 0]), { kind: "path", layer: 2 });

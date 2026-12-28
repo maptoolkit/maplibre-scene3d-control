@@ -12,3 +12,5 @@ Ends and heights of bridges:
 - Stairs that lead up to the middle of a footbridge reach its deck.
 - A footbridge that leads into the upper floor of a building stays up there.
 - The deck beyond a bridge stops before a road that crosses or joins at about the same height, a link road's before its main road, and the deck of tram tracks goes no farther than that of the road they run in.
+- The flights of a stair tower go up one after the other instead of all to the same height.
+- A bridge that goes on as a tunnel above the ground, such as a monorail through a terminal, stays up at that end.
