@@ -1,6 +1,7 @@
 import { finish, type Steps } from "../mesh";
 import { approaches } from "./approaches";
 import { NARROW_M, shipRoom } from "./fairways";
+import { joinDecks, type OutlinesAt } from "./groups";
 import { type Climb, FOOT_M, joinFlights, PATH_GRADE, reachable, SAME_M, STEEPEST_STEPS, STEPS_GRADE } from "./stairs";
 import { shapeRuns } from "./structures";
 import { BRIDGE_PROFILES, type BridgeKind, type BridgeProfile, type BridgePiece, type BridgeStructure, type Ground, type Point, type Road } from "./types";
@@ -73,6 +74,10 @@ export interface Station {
   base: number;
   /** Height on top of `base` that does not: the camber over flat ground. */
   camber: number;
+  /** The outlines of bridges it lies in, once somebody has asked. */
+  outlines?: readonly (string | number)[];
+  /** The main way of the bridge that carries this one too, if it is not that itself: they share their height and piers. */
+  host?: Bridge;
 }
 
 /** A bridge between two abutments, or between an abutment and a junction. */
@@ -255,6 +260,7 @@ export function* bridgeSteps(
   recall: Recall = () => undefined,
   ways: Road[] = [],
   ships: (p: Point) => boolean = () => false,
+  outlinesAt: OutlinesAt = () => [],
 ): Steps<Bridge[]> {
   const pieces = joinFlights(
     splitAtJunctions(input.filter((p) => p.points.length > 1 && lengthOf(p.points) > (p.kind === "path" || p.kind === "steps" ? 0 : 0.5))),
@@ -569,6 +575,8 @@ export function* bridgeSteps(
   });
   yield;
   lowerDecks(bridges, ends);
+  yield;
+  yield* joinDecks(bridges, ends, outlinesAt, () => shareDecks(bridges, roadDecks(bridges)));
   yield;
   bridges.forEach(shapeRuns);
   bridges.forEach(emerge);
@@ -1068,18 +1076,15 @@ function* shapeDecks(
  * abutments at the same height, so the lower one goes down; at its abutments that takes it into the ground, as a tunnel.
  */
 function lowerDecks(bridges: Bridge[], ends: [number, number][]) {
-  const grid = new Grid<{ bridge: Bridge; i: number }>(24);
-  for (const bridge of bridges)
-    bridge.stations.forEach((s, i) => {
-      if (i) grid.add((bridge.stations[i - 1].x + s.x) / 2, (bridge.stations[i - 1].y + s.y) / 2, { bridge, i });
-    });
+  const above = higherDecks(bridges);
+  if (!above) return;
   const drops = bridges.map((bridge) => {
     let under = 0;
     const drop = bridge.stations.map((s) => {
       let most: number | undefined;
-      for (const { bridge: host, i } of grid.near(s.x, s.y)) {
+      for (const { bridge: host, i } of above(s)) {
+        if (host === bridge) continue;
         const [c, d] = [host.stations[i - 1], host.stations[i]];
-        if (host === bridge || d.layer <= s.layer) continue;
         const hit = closest([s.x, s.y], [c.x, c.y], [d.x, d.y]);
         if (hit.d > host.width / 2) continue;
         const top = c.base + c.camber + (d.base + d.camber - c.base - c.camber) * hit.t;
@@ -1110,15 +1115,26 @@ function lowerDecks(bridges: Bridge[], ends: [number, number][]) {
   });
 }
 
-/** The bridges that have another one as their lower deck, as {@link lowerDecks} finds them. */
-function upperDecks(bridges: Bridge[]): Set<Bridge> {
-  const grid = new Grid<{ bridge: Bridge; i: number }>(24);
-  const found = new Set<Bridge>();
-  if (bridges.every((b) => b.stations.every((s) => s.layer === bridges[0].stations[0].layer))) return found;
+/** The stretches of a higher layer around a station; undefined if all bridges are on one. Most stations have none above. */
+function higherDecks(bridges: Bridge[]): ((s: Station) => { bridge: Bridge; i: number }[]) | undefined {
+  const grids = new Map<number, Grid<{ bridge: Bridge; i: number }>>();
   for (const bridge of bridges)
     bridge.stations.forEach((s, i) => {
-      if (i) grid.add((bridge.stations[i - 1].x + s.x) / 2, (bridge.stations[i - 1].y + s.y) / 2, { bridge, i });
+      if (!i) return;
+      let grid = grids.get(s.layer);
+      if (!grid) grids.set(s.layer, (grid = new Grid(24)));
+      grid.add((bridge.stations[i - 1].x + s.x) / 2, (bridge.stations[i - 1].y + s.y) / 2, { bridge, i });
     });
+  if (grids.size < 2) return undefined;
+  const all = [...grids];
+  return ({ x, y, layer }) => all.flatMap(([l, grid]) => (l > layer ? grid.near(x, y) : []));
+}
+
+/** The bridges that have another one as their lower deck, as {@link lowerDecks} finds them. */
+function upperDecks(bridges: Bridge[]): Set<Bridge> {
+  const found = new Set<Bridge>();
+  const above = higherDecks(bridges);
+  if (!above) return found;
   for (const bridge of bridges) {
     const { stations } = bridge;
     if (familyOf(bridge.kind) === "path") continue;
@@ -1126,9 +1142,9 @@ function upperDecks(bridges: Bridge[]): Set<Bridge> {
     let under = 0;
     for (const s of stations) {
       const over = new Set<Bridge>();
-      for (const { bridge: host, i } of grid.near(s.x, s.y)) {
+      for (const { bridge: host, i } of above(s)) {
         const [c, d] = [host.stations[i - 1], host.stations[i]];
-        if (host !== bridge && d.layer > s.layer && !over.has(host) && closest([s.x, s.y], [c.x, c.y], [d.x, d.y]).d <= host.width / 2) over.add(host);
+        if (host !== bridge && !over.has(host) && closest([s.x, s.y], [c.x, c.y], [d.x, d.y]).d <= host.width / 2) over.add(host);
       }
       if (over.size) under++;
       for (const host of over) hosts.set(host, (hosts.get(host) ?? 0) + 1);
