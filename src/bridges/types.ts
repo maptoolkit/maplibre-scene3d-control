@@ -1,6 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
 
-/** The parts of a bridge that carry a colour of their own. `motorway` is the surface of all major roads, `ramp` that of the white ones. */
+/** What a bridge is made of. `motorway` is the surface of all major roads, `ramp` that of the white ones; all `DECK_PARTS` have one colour. */
 export type BridgePart = "structure" | "motorway" | "ramp" | "ballast" | "path" | "steel";
 
 /** How a bridge carries its deck. `viaduct`: arches where the tiles call it one and it stands high enough, else like `girder`. */
@@ -203,7 +203,7 @@ export const DECK_PARTS: readonly BridgePart[] = ["motorway", "ramp", "ballast",
 /** ... in a style without a layer for the areas of bridges, see `BridgeAreaColor`. */
 const DECK_COLOR = "hsl(45, 5%, 77%)";
 
-/** `bridges_3d.colors`: CSS colours. All but `steel` follow the style's layer for the areas of bridges, if it has one. */
+/** The defaults, CSS colours. All but `steel` follow the style's layer for the areas of bridges, if it has one. */
 export const BRIDGE_COLORS: Record<BridgePart, string> = {
   structure: "#f0efeb",
   motorway: DECK_COLOR,
@@ -212,6 +212,18 @@ export const BRIDGE_COLORS: Record<BridgePart, string> = {
   path: DECK_COLOR,
   steel: "#c3c5c9",
 };
+
+/** `bridges_3d.colors`: CSS colours, one for all decks. */
+export interface BridgeColors {
+  deck?: string;
+  structure?: string;
+  steel?: string;
+}
+
+/** The colours of the parts, without what else a scene names: the styles still bring one per kind of way (`motorway`, `ramp`, `path`). */
+export function partColors({ deck, structure, steel }: BridgeColors = {}): Partial<Record<BridgePart, string>> {
+  return { structure, steel, ...Object.fromEntries(DECK_PARTS.map((part) => [part, deck])) };
+}
 
 /** Metres in a local plane, x to the east, y to the north. */
 export type Point = [x: number, y: number];
