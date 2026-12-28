@@ -43,6 +43,18 @@ export interface Frame {
   spread?: Spread;
 }
 
+/** Over this length (m) a deck gets as wide as the road at its end. */
+const FLARE_M = 30;
+/** How many times as wide as elsewhere a deck is at some distance along it. */
+export function flareAt({ flare, length }: Bridge, at: number): number {
+  if (!flare) return 1;
+  const over = Math.min(FLARE_M, length / 2);
+  return flare.reduce((sum, f, end) => {
+    const t = Math.max(0, 1 - (end ? length - at : at) / over);
+    return sum + (f - 1) * t * t * (3 - 2 * t);
+  }, 1);
+}
+
 /** The bridge at every distance along it. */
 export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at: (distance: number) => Frame } {
   const { stations } = bridge;
@@ -63,7 +75,7 @@ export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at
     const dir: Point = l > 0.1 ? [sum[0] / l, sum[1] / l] : after;
     const up = rising(bridge, s.at);
     // Narrower where it comes out of the terrain: no corners beside the road, which the style may draw narrower.
-    const miter = (spread ? 1 : 1 - NARROWED * (1 - up)) / Math.max(0.6, dir[0] * after[0] + dir[1] * after[1]);
+    const miter = (flareAt(bridge, s.at) * (spread ? 1 : 1 - NARROWED * (1 - up))) / Math.max(0.6, dir[0] * after[0] + dir[1] * after[1]);
     return {
       x: s.x,
       y: s.y,

@@ -182,6 +182,9 @@ export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far
   ] as unknown as FilterSpecification;
 }
 
+/** Platforms on a bridge: beside its tracks they are as high as those. */
+export const PLATFORM_FILTER = ["all", ["==", ["get", "subtype"], "platform"], ["==", ["get", "crossing"], "bridge"]] as unknown as FilterSpecification;
+
 /** The outlines of bridges (`man_made=bridge`) in the same tiles: they lie on the ground, which the bridges leave. */
 export const bridgeAreaFilter = (tileZoom: number, far: boolean) => [
   "all",
