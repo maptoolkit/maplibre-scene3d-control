@@ -245,6 +245,8 @@ export interface BridgePiece {
   landings?: Point[][];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
+  /** Whether the start / the end was cut at the edge of a tile. */
+  cut?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
   missing?: string;
 }

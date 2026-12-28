@@ -15,6 +15,7 @@ import { placeTowers, type KnownRun } from "./structures";
 import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
 import {
   BRIDGE_COLORS,
+  BRIDGE_PROFILES,
   bridgeAreaFilter,
   bridgeFilter,
   DECK_PARTS,
@@ -32,6 +33,7 @@ import {
   type BridgeStructure,
   type Ground,
   type Point,
+  type Road,
 } from "./types";
 
 /** A deck gets no more than this many times as wide towards its end. */
@@ -43,6 +45,11 @@ const SHIP_WATER = ["river", "harbour"];
 
 /** Size (m) of the cells in which it looks for outlines. */
 const OUTLINE_CELL = 100;
+/** Tunnels, also those through buildings above the ground. */
+const PASSAGE_FILTER = ["==", ["get", "crossing"], "tunnel"] as unknown as FilterSpecification;
+const ALL_KINDS = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
+/** Ways that share a point of the data are this close (m) in the tiles, which round it. */
+const SHARED_M = 0.25;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
@@ -177,7 +184,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
     yield;
-    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways, this.water(scope, SHIP_WATER), this.outlines(scope));
+    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways, this.water(scope, SHIP_WATER), this.outlines(scope), this.passages(scope));
     this.remember(scope, bridges);
     yield;
     this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
@@ -224,6 +231,15 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       this.water(scope),
       (bridge) => courses.get(bridge),
     );
+  }
+
+  /** Tunnels above the ground, through a building. */
+  private passages(scope: Scope): Road[] {
+    const cut = this.cutter(scope);
+    return this.query(scope, PASSAGE_FILTER).flatMap((feature) => {
+      const kind = Number(feature.properties?.layer ?? 0) > 0 ? kindOf(feature.properties, ALL_KINDS) : undefined;
+      return kind ? cut(feature).map(({ points }) => ({ points, width: 0, family: familyOf(kind) })) : [];
+    });
   }
 
   /** The bridges without what the decks of landmarks carry, and with the heights of the decks where they join them. */
@@ -289,9 +305,18 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     // The stairs up to a path's bridge are not part of it in the data.
     if (kinds.includes("path") && kinds.includes("steps")) {
       const ends = new Grid<Point>(SNAP_M);
-      for (const { kind, points } of pieces) if (kind === "path") for (const p of [points[0], points[points.length - 1]]) ends.add(...p, p);
-      const atEnd = (p: Point) => ends.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < SNAP_M);
-      pieces.push(...collect(STAIRS_FILTER, (points) => atEnd(points[0]) !== atEnd(points[points.length - 1])));
+      const between = new Grid<Point>(SNAP_M);
+      for (const { kind, points } of pieces) if (kind === "path") points.forEach((p, i) => (i && i < points.length - 1 ? between : ends).add(...p, p));
+      const isAt = (points: Grid<Point>, p: Point, within: number) => points.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < within);
+      const meets = ([first, last]: Point[], points: Grid<Point>, within: number) => +isAt(points, first, within) + +isAt(points, last, within);
+      pieces.push(
+        ...collect(STAIRS_FILTER, (points) => {
+          const feet = [points[0], points[points.length - 1]];
+          const atEnds = meets(feet, ends, SNAP_M);
+          // Between the ends only where the two share a point: other stairs pass below.
+          return atEnds === 1 || (!atEnds && meets(feet, between, SHARED_M) === 1);
+        }),
+      );
     }
     return pieces;
   }
