@@ -901,6 +901,15 @@ describe("Scene3dControl", () => {
       expect(map.ids()).not.toContain("scene3d-tunnels_3d");
     });
 
+    it("leaves the tunnels of paths and service roads in the lines: whether they are below the ground depends on the terrain", () => {
+      const { map } = setup({ ...SCENE_WITH_BRIDGES, tunnels_3d: {}, gltf: [] } as never);
+      map.setTerrain({ source: "dem" });
+      const without = filterOf(map, "motorway")?.[2] as unknown[];
+      const tunnels = JSON.stringify((without[1] as unknown[]).find((f) => JSON.stringify(f).includes('"tunnel"')));
+      expect(tunnels).toContain('"track"');
+      for (const type of ["path", "steps", "service"]) expect(tunnels).not.toContain(`"${type}"`);
+    });
+
     describe("lines without models", () => {
       const ids = ["scene3d-tunnels_3d", "scene3d-bridges_3d", "scene3d-lifts_3d"];
       const shown = (scene: unknown, options = {}) => {

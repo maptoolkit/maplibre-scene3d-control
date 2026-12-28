@@ -108,6 +108,56 @@ describe("ways side by side on one bridge", () => {
     }).filter(({ x }) => x > 100 && x < 300);
   };
 
+  it("have a deck between them up to the same gap wherever the map's centre is", () => {
+    // The gap is filled below the decks' surface and wider than they are.
+    const filled = (y: number, shift: number) => {
+      const moved = (kind: BridgeKind, y: number) => ({
+        ...way(kind, y),
+        points: way(kind, y).points.map(([x, y]) => [x + shift, y + shift]) as [number, number][],
+      });
+      const ground: Ground = (x) => (x - shift <= 0 || x - shift >= 400 ? 100 : 80);
+      const mesh = buildMesh(
+        buildBridges([moved("path", -8), moved("primary", 0), moved("primary", y), moved("path", y + 8)], ground, undefined, [], undefined, one),
+      );
+      let found = 0;
+      for (let i = 0; i < mesh.length; i += VERTEX_FLOATS * 3) {
+        const ys = [0, 1, 2].map((k) => mesh[i + k * VERTEX_FLOATS + 1] - shift);
+        if (mesh[i + 6] > 0.9 && Math.min(...ys) < 6 && Math.max(...ys) > y - 6) found++;
+      }
+      return found;
+    };
+    for (const shift of [0, 7, 13, 19, 25, 31]) {
+      expect(filled(24, shift)).toBeGreaterThan(40);
+      expect(filled(32, shift)).toBe(0);
+    }
+  });
+
+  it("have a deck between them up to the abutment where the outline is drawn short", () => {
+    const short: OutlinesAt = (x) => (x > 5 && x < 395 ? [1] : []);
+    const reach = (outlinesAt: OutlinesAt) => {
+      const level: Ground = (x) => (x <= 0 || x >= 400 ? 100 : 80);
+      const mesh = buildMesh(buildBridges([way("primary", 0), way("railway", 16)], level, undefined, [], undefined, outlinesAt));
+      let last = 0;
+      for (let i = 0; i < mesh.length; i += VERTEX_FLOATS * 3) {
+        const at = (k: number, j: number) => mesh[i + k * VERTEX_FLOATS + j];
+        const ys = [0, 1, 2].map((k) => at(k, 1));
+        if (at(0, 6) > 0.9 && Math.min(...ys) < 6 && Math.max(...ys) > 10) last = Math.max(last, ...[0, 1, 2].map((k) => at(k, 0)));
+      }
+      return last;
+    };
+    expect(reach(one)).toBeCloseTo(400);
+    expect(reach(short)).toBeCloseTo(reach(one));
+  });
+
+  it("have no parapet between a road and its sidewalk where only the road lies in an outline", () => {
+    const short: OutlinesAt = (_, y) => (y < 3 ? [1] : []);
+    const inner = (outlinesAt?: OutlinesAt) =>
+      across(buildBridges([way("primary", 0), way("path", 8)], (x) => (x <= 0 || x >= 400 ? 100 : 80), undefined, [], undefined, outlinesAt)).filter(
+        ({ y, z }) => y > 3 && y < 7.5 && z > 100.6,
+      );
+    expect(inner(short)).toEqual(inner());
+  });
+
   it("have no parapets between them, and one row of piers", () => {
     const light = [way("light_rail", 14), way("primary", 0), way("path", -12)];
     const [joined, apart] = [build(light, one), build(light)].map((bridges) => ({ all: across(bridges), deck: middle(of(bridges, "primary")) }));

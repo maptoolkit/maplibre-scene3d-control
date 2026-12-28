@@ -1,6 +1,7 @@
 import type { FilterSpecification } from "maplibre-gl";
 import type { Scope, TileOptions } from "../MeshLayer";
 import { above } from "../groundLines";
+import { finish } from "../mesh";
 import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
 import { looksAlong, sidesOf, type Ribbon } from "../styleLines";
 import { BRIDGE_PARTS } from "../bridges/frames";
@@ -66,7 +67,7 @@ export class LandmarkLayer extends RoadLayer<BridgePart, BridgePiece> {
       return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: s.camber })), looks: looks(kind, stations), whole: true };
     });
     this.course(ways, (i) => this.ribbons[i].points, scope);
-    this.label(ways, pieces, scope, this.options);
+    finish(this.label(ways, pieces, scope, this.options));
     return new Float32Array(0);
   }
 }
