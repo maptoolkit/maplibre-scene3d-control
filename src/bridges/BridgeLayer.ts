@@ -41,6 +41,8 @@ const SHIP_WATER = ["river", "harbour"];
 
 /** Size (m) of the cells in which it looks for outlines. */
 const OUTLINE_CELL = 100;
+/** Ways that share a point of the data are this close (m) in the tiles, which round it. */
+const SHARED_M = 0.25;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
@@ -286,9 +288,18 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     // The stairs up to a path's bridge are not part of it in the data.
     if (kinds.includes("path") && kinds.includes("steps")) {
       const ends = new Grid<Point>(SNAP_M);
-      for (const { kind, points } of pieces) if (kind === "path") for (const p of [points[0], points[points.length - 1]]) ends.add(...p, p);
-      const atEnd = (p: Point) => ends.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < SNAP_M);
-      pieces.push(...collect(STAIRS_FILTER, (points) => atEnd(points[0]) !== atEnd(points[points.length - 1])));
+      const between = new Grid<Point>(SNAP_M);
+      for (const { kind, points } of pieces) if (kind === "path") points.forEach((p, i) => (i && i < points.length - 1 ? between : ends).add(...p, p));
+      const isAt = (points: Grid<Point>, p: Point, within: number) => points.near(...p).some((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) < within);
+      const meets = ([first, last]: Point[], points: Grid<Point>, within: number) => +isAt(points, first, within) + +isAt(points, last, within);
+      pieces.push(
+        ...collect(STAIRS_FILTER, (points) => {
+          const feet = [points[0], points[points.length - 1]];
+          const atEnds = meets(feet, ends, SNAP_M);
+          // Between the ends only where the two share a point: other stairs pass below.
+          return atEnds === 1 || (!atEnds && meets(feet, between, SHARED_M) === 1);
+        }),
+      );
     }
     return pieces;
   }

@@ -31,6 +31,8 @@ const NEAR = 8;
 const FAR = 24;
 /** A bank is looked for this far (m), if one can see farther than that. */
 const REACH = LONGEST + FAR / 2;
+/** An end lies in a pit if the ground is this much (m) lower than the edge before it. */
+const PIT = 1;
 /** Lower than this (m) it is not a bank but the roughness of the terrain. */
 const BANK = 0.25;
 /** A bank up to this high (m) may be as gentle as a street that slopes down to its bridge: quays, blurred over their whole length. */
@@ -38,6 +40,9 @@ const QUAY = 3;
 /** No road or track climbs like this (m per m), and no path like that: here the terrain has fallen into something the way crosses. */
 const CLIFF = 0.15;
 const PATH_CLIFF = 0.4;
+
+/** Roads that may go on as a path: green bridges, farm tracks. */
+const SMALL = new Set<BridgeKind>(["minor", "service", "track"]);
 
 /** An end of a bridge on the ground: `from` is the point before it on the bridge. */
 export interface FreeEnd {
@@ -90,12 +95,8 @@ function index(ways: Road[], ends: FreeEnd[], sight: number) {
   return { tips, segments };
 }
 
-/**
- * How far along its way an end has to go on to reach the top of the bank it lies on: terrain models round off the edges
- * of cuttings, quays and valleys, so at the end of a bridge the ground has often fallen already while the road is level.
- * 0 where the way climbs on as steeply, a real slope, or where there is no bank. Also over a pit farther on, with sides steeper than `cliff`.
- */
-function bankTop(line: Point[], ground: Ground, cliff: number): number {
+/** The terrain every STEP along a line, undefined where some of it has not loaded. */
+function heightsAlong(line: Point[], ground: Ground): number[] | undefined {
   const heights: number[] = [];
   let start = 0;
   for (let i = 1; i < line.length; i++) {
@@ -104,11 +105,38 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
     for (let s = heights.length * STEP; s <= start + d; s += STEP) {
       const t = (s - start) / d;
       const h = ground(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
-      if (h === undefined) return 0;
+      if (h === undefined) return undefined;
       heights.push(h);
     }
     start += d;
   }
+  return heights;
+}
+
+/**
+ * The length for an end that would lie in a pit, such as an underpass that the terrain shows as an open cutting: up to
+ * the far side of the pit, or if that is out of sight only to its near side.
+ */
+function offPit(heights: number[], length: number, cliff: number): number {
+  const at = Math.round(length / STEP);
+  const low = (height: number) => height - PIT;
+  // From the bridge on, the last edge behind which the terrain falls and has not come up again.
+  let edge: number | undefined;
+  for (let i = 0; i + 1 <= at && i + 2 < heights.length; i++) {
+    if (edge !== undefined && heights[i] >= low(heights[edge])) edge = undefined;
+    if (edge === undefined && heights[i] - heights[i + 2] > cliff * 2 * STEP) edge = i;
+  }
+  if (edge === undefined || (heights[at] ?? heights[heights.length - 1]) >= low(heights[edge])) return length;
+  for (let i = at + 1; i < Math.min(heights.length, SIGHT / STEP + 1); i++) if (heights[i] >= low(heights[edge])) return i * STEP;
+  return edge ? edge * STEP : length;
+}
+
+/**
+ * How far along its way an end has to go on to reach the top of the bank it lies on: terrain models round off the edges
+ * of cuttings, quays and valleys, so at the end of a bridge the ground has often fallen already while the road is level.
+ * 0 where the way climbs on as steeply, a real slope, or where there is no bank. Also over a pit farther on, with sides steeper than `cliff`.
+ */
+function bankTop(heights: number[], cliff: number): number {
   const last = heights.length - 1;
   const [near, half, far] = [NEAR / STEP, NEAR / STEP / 2, FAR / STEP];
   const climb = (from: number, to: number) => (to > from ? (heights[to] - heights[from]) / ((to - from) * STEP) : 0);
@@ -127,7 +155,7 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
     // Up a cliff to the edge of a gorge, where the way is level, but not up a slope with a city on it.
     const edge = topFrom(0, false, Infinity);
     if (edge && last - edge >= near && climb(0, edge) > cliff && climb(edge, Math.min(last, edge + far)) <= LEVEL * 2) return edge * STEP;
-    return bankTop(cut(line, SIGHT), ground, cliff);
+    return bankTop(heights.slice(0, SIGHT / STEP + 1), cliff);
   }
   const bank = (from: number) => {
     const top = topFrom(from, false);
@@ -177,7 +205,13 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
     let free: number | undefined;
     while (length < sight) {
       const p = line[line.length - 1];
-      const around = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
+      const ahead = tips.near(...p).filter((t) => !chain.has(t.way) && distance(t.p, p) < SNAP_M);
+      let around = ahead.filter((t) => t.way.family === family);
+      if (!around.length && SMALL.has(kind)) {
+        // A small road goes on as a path, but no farther than it has to.
+        around = ahead.filter((t) => t.way.family === "path");
+        if (around.length) free ??= length;
+      }
       // Tracks that close in on each other before a switch: its own, not the one beside it.
       const own = around.filter((t) => distance(t.p, p) < SAME_M);
       const near = own.length ? own : around;
@@ -248,14 +282,17 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
     });
   });
   const walks = ends.map((end, i) => walk(end, sights[i]));
-  const tops = walks.map(({ line }, i) => bankTop(line, ground, familyOf(ends[i].kind) === "path" ? PATH_CLIFF : CLIFF));
+  const cliffs = ends.map(({ kind }) => (familyOf(kind) === "path" ? PATH_CLIFF : CLIFF));
+  const heights = walks.map(({ line }) => heightsAlong(line, ground));
+  const tops = heights.map((h, i) => (h ? bankTop(h, cliffs[i]) : 0));
   const lengths = walks.map(({ free }, i) =>
     Math.min(free, LONGEST, Math.max(SHORTEST, ends[i].room ?? 0, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))),
   );
   return walks.map(({ line }, i) => {
     const level = lengths[i] < LEAST ? 0 : Math.min(...besides[i].map((j) => lengths[j]).filter((l) => l >= LEAST));
     const length = Math.max(level, ...besides[i].map((j) => tops[j]));
-    return length ? cut(line, length).slice(1) : [];
+    const seen = heights[i];
+    return length ? cut(line, seen ? offPit(seen, length, cliffs[i]) : length).slice(1) : [];
   });
 }
 

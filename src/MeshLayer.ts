@@ -40,6 +40,8 @@ export interface Piece {
   points: Point[];
   /** Whether the start / the end was cut at the edge of a tile whose neighbour has not loaded. */
   open?: [start: boolean, end: boolean];
+  /** Whether the start / the end was cut at the edge of a tile. */
+  cut?: [start: boolean, end: boolean];
   /** Which tiles around its ends have not loaded; another value asks for a rebuild. */
   missing?: string;
 }
@@ -649,7 +651,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
           `${+(x - x0 < this.reach && gone[0])}${+(x1 - x < this.reach && gone[1])}${+(y1 - y < this.reach && gone[2])}${+(y - y0 < this.reach && gone[3])}`;
         for (const { points: part, cut } of clipLine(points, box)) {
           const ends = [part[0], part[part.length - 1]];
-          pieces.push({ points: part, open: [cut[0] && open(ends[0]), cut[1] && open(ends[1])], missing: ends.map(missing).join("") });
+          pieces.push({ points: part, cut, open: [cut[0] && open(ends[0]), cut[1] && open(ends[1])], missing: ends.map(missing).join("") });
         }
       }
       return pieces;

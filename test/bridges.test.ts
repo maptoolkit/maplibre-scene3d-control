@@ -964,6 +964,31 @@ describe("approaches", () => {
       expect(start(b).y).toBeCloseTo(-start(b).x * 0.2);
     });
 
+    it("goes on along a path where a small road ends, but no farther than that", () => {
+      const path: Road = { ...before, width: 0, family: "path" };
+      const small = (kind: BridgePiece["kind"], ground = cutting) => buildBridges([{ ...bridge, kind }], ground, undefined, [path])[0];
+      expect(start(small("service")).base).toBeCloseTo(100, 0);
+      expect(small("service").approach[0]).toBeLessThan(30);
+      expect(small("motorway").approach[0]).toBe(0);
+      expect(small("service", () => 95).approach[0]).toBe(0);
+    });
+
+    it("does not end in an underpass farther on, but behind it, or before it where the way ahead has not loaded", () => {
+      const pit = (x: number) => (x < -27 && x > -51 ? 94 : 100);
+      const b = over(pit, before);
+      expect(start(b).base).toBeCloseTo(100, 0);
+      expect(b.approach[0]).toBeGreaterThan(50);
+      const cut = over(
+        pit,
+        road([
+          [-40, 0],
+          [0, 0],
+        ]),
+      );
+      expect(start(cut).base).toBeCloseTo(100, 0);
+      expect(cut.approach[0]).toBeCloseTo(26, 0);
+    });
+
     it("leaves a road that slopes down to its bridge alone", () => {
       const slope = (x: number) => (x < 0 ? 95 - x * 0.09 : 95);
       expect(over(slope, before).approach[0]).toBeCloseTo(32);
