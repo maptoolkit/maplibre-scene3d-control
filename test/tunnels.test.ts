@@ -49,6 +49,22 @@ describe("buildTunnels", () => {
     for (const s of tunnel.stations) expect(s.ground).toBe(mountain(s.x));
   });
 
+  it("has no portal where a street crosses above before the ground covers it", () => {
+    const quay = piece([[0, 0], [1000, 0]]); // prettier-ignore
+    const portals = (at: number) => buildTunnels([quay], mountain, undefined, [...ROADS, road([[at, -50], [at, 50]])])[0].portals; // prettier-ignore
+    const [first] = buildTunnels([quay], mountain, undefined, ROADS)[0].portals;
+    const { at: length } = first[first.length - 1];
+    expect(portals(7)).toHaveLength(1);
+    expect(portals(length + 3)).toHaveLength(2);
+    // One that joins right at the mouth.
+    expect(portals(1)).toHaveLength(2);
+    // Hardly above the ground there: it ends below the street.
+    const [short] = portals(length - 1);
+    const { x, base, roof, at } = short[short.length - 1];
+    expect(at).toBeLessThan(length - 1);
+    expect(base + roof).toBeLessThan(mountain(x));
+  });
+
   it("goes below the ground of a flat city, the deeper the lower its layer, without a portal", () => {
     const at = (layer: number) =>
       buildTunnels(
