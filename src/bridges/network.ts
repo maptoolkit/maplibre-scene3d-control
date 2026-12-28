@@ -679,13 +679,14 @@ export function* bridgeSteps(
         : -1;
     bridges.forEach((bridge, b) => {
       if (!sharesDeck(bridge.kind) || under.has(bridge)) return;
+      let along: ReturnType<typeof decksAlong> | undefined;
       ends[b].forEach((n, end) => {
         const s = bridge.stations[end ? bridge.stations.length - 1 : 0];
         const at = deckAt(bridge.kind, s);
-        // Not one that passes over the way there.
-        if (at && !decksAlong(bridge, deckAt)[end ? bridge.stations.length - 1 : 0]) return;
         const deck = at ?? (bridge.abutment[end] ? undefined : closeBy(bridge, s));
         if (!deck || Math.abs(deck.base + deck.camber - s.base) < 0.5) return;
+        // Not one that passes over the way there.
+        if (at && !(along ??= decksAlong(bridge, deckAt))[end ? bridge.stations.length - 1 : 0]) return;
         const across = acrossGap(n);
         if (goesOn[n] && across < 0 && deck.base + deck.camber - s.base > BRIDGE_PROFILES.path.clearance) return void under.add(bridge);
         given[n] = deck.base + deck.camber;
