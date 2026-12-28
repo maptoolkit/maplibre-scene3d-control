@@ -72,8 +72,13 @@ const OPEN_M = 30;
 /** The middle of a line stays this far (m) from the edge of the deck, over this distance (m) from where it gets onto it. */
 const EDGE_M = 0.6;
 const EASE_M = 15;
-/** From this height (m) above the ground on the line lies on the deck and no longer on the ground. */
+/**
+ * A deck takes the line also where it is level with the ground, down to this depth (m): it covers what lies there. A
+ * tunnel takes it only from this depth on.
+ */
 const JOINT_M = 0.3;
+/** Where a line gets onto a deck is looked for in this many halves of a step. */
+const HALVES = 8;
 /** What is left of a line at its start or end and is shorter (m) is a scrap. */
 const SCRAP_M = 0.5;
 const CELL_M = 24;
@@ -233,13 +238,20 @@ export class OnDecks {
     const spots: Spot[] = [];
     if (!this.isNear(...p)) return spots;
     const at = { x: p[0], y: p[1] };
-    for (const { a, b, deck, first, last, open } of this.segments.near(...p)) {
-      const found = closestWithin(at, a, b, deck.half + REACH_M);
-      if (!found) continue;
-      const { t, d } = found;
-      // Beyond the end of the deck.
+    const found: { segment: Segment; t: number; d: number }[] = [];
+    const beyond = new Map<DeckCourse, number>();
+    for (const segment of this.segments.near(...p)) {
+      const { a, b, deck, first, last } = segment;
+      const hit = closestWithin(at, a, b, deck.half + REACH_M);
+      if (!hit) continue;
       const along = (p[0] - a.x) * (b.x - a.x) + (p[1] - a.y) * (b.y - a.y);
-      if ((first && along < 0) || (last && along > (b.x - a.x) ** 2 + (b.y - a.y) ** 2)) continue;
+      if ((first && along < 0) || (last && along > (b.x - a.x) ** 2 + (b.y - a.y) ** 2)) beyond.set(deck, Math.min(hit.d, beyond.get(deck) ?? Infinity));
+      else found.push({ segment, ...hit });
+    }
+    for (const { segment, t, d } of found) {
+      const { a, b, deck, open } = segment;
+      // Beyond the end of the deck: what comes before the end is within reach, too, but farther away.
+      if (d >= (beyond.get(deck) ?? Infinity)) continue;
       const cost = d + (deck.track ? TRACK_M : 0) + (isAlong(dir, [a.x, a.y], [b.x, b.y]) ? 0 : ACROSS_M);
       const spot: Spot = { ...between(a, b, t), deck, aside: d, cost, open };
       const same = spots.findIndex((s) => Math.abs(this.heightOf(s) - this.heightOf(spot)) < JUMP_M);
@@ -352,15 +364,40 @@ export class OnDecks {
     return this.split(samples, this.runs(samples));
   }
 
-  /** The stretches of a run that are above the ground, or in a tunnel below it. */
+  /** The samples of a run, and where the line gets onto the deck before the first of them and off it after the last. */
+  private whole(samples: Sample[], from: number, to: number): Sample[] {
+    const [before, after] = [samples[from - 1], samples[to + 1]];
+    return [
+      ...(before && !before.spot ? this.edge(samples[from], before) : []),
+      ...samples.slice(from, to + 1),
+      ...(after && !after.spot ? this.edge(samples[to], after) : []),
+    ];
+  }
+  private edge(on: Sample, off: Sample): Sample[] {
+    const d = distance(on.p, off.p) || 1;
+    const dir: Point = [(off.p[0] - on.p[0]) / d, (off.p[1] - on.p[1]) / d];
+    let [t, step] = [0, 0.5];
+    let last: Sample | undefined;
+    for (let i = 0; i < HALVES; i++, step /= 2) {
+      const next: Sample = { p: [mix(on.p[0], off.p[0], t + step), mix(on.p[1], off.p[1], t + step)], at: mix(on.at, off.at, t + step) };
+      next.spot = this.spotsAt(next.p, dir).find((spot) => this.isLevel(on, next, on.spot!, spot));
+      if (!next.spot) continue;
+      last = next;
+      t += step;
+    }
+    return last ? [last] : [];
+  }
+
+  /** The stretches of a run where the deck covers the ground, or that are in a tunnel below it. */
   private above(run: Sample[]): Sample[][] {
+    const heightOf = ({ spot }: Sample) => this.gapOf(spot!) + (spot!.deck.buried ? -JOINT_M : JOINT_M);
     const out: Sample[][] = [];
     let stretch: Sample[] | undefined;
     run.forEach((b, i) => {
-      const next = this.gapOf(b.spot!) - JOINT_M;
+      const next = heightOf(b);
       if (!i) return void (next > 0 && out.push((stretch = [b])));
       const a = run[i - 1];
-      const above = this.gapOf(a.spot!) - JOINT_M;
+      const above = heightOf(a);
       if (above > 0 !== next > 0) {
         const t = above / (above - next);
         const p: Point = [mix(a.p[0], b.p[0], t), mix(a.p[1], b.p[1], t)];
@@ -387,7 +424,7 @@ export class OnDecks {
   }
 
   private split(samples: Sample[], runs: [number, number][]): Placed | undefined {
-    const stretches = runs.flatMap(([from, to]) => this.above(samples.slice(from, to + 1)));
+    const stretches = runs.flatMap(([from, to]) => this.above(this.whole(samples, from, to)));
     if (!stretches.length) return undefined;
     const isBuried = stretches.map(([{ spot }]) => !!spot!.deck.buried);
     const moved = stretches.map((stretch) => this.onDeck(stretch));

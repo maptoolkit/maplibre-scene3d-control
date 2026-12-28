@@ -31,26 +31,35 @@ const along = (y: number, from = -100, to = 300): Point[] => [
 const highest = (placed: ReturnType<typeof place>) => Math.max(...placed!.lifted.flat().map(({ offset }) => offset));
 
 describe("OnDecks", () => {
-  it("lifts a route onto the bridge it goes over, from where the deck leaves the ground on", () => {
+  it("lifts a route onto the bridge it goes over, from where the deck begins on", () => {
     const placed = place([bridge(0, 200, 0, 10)], along(0), [along(0, -100, 0), along(0, 200, 300)])!;
     expect(placed.lifted).toHaveLength(1);
     const [points] = placed.lifted;
-    expect(points[0]).toMatchObject({ offset: expect.closeTo(0.3), at: expect.closeTo(101.5) });
-    expect(points[points.length - 1].x).toBeCloseTo(198.5);
+    expect(points[0]).toMatchObject({ offset: expect.closeTo(0), at: expect.closeTo(90, 1) });
+    expect(points[points.length - 1].x).toBeCloseTo(210, 1);
     expect(highest(placed)).toBeCloseTo(10);
     expect(placed.rest).toEqual([
-      [0, [expect.closeTo(1.5), 0]],
-      [[expect.closeTo(198.5), 0], 1],
+      [0, [expect.closeTo(-10, 1), 0]],
+      [[expect.closeTo(210, 1), 0], 1],
     ]);
   });
 
   it("keeps the points of the line on the ground, and leaves nothing there if it starts and ends on the bridge", () => {
     const line: Point[] = [-100, -50, 100, 250, 300].map((x) => [x, 0]);
     expect(place([bridge(0, 200, 0, 10)], line)!.rest).toEqual([
-      [0, 1, [expect.closeTo(1.5), 0]],
-      [[expect.closeTo(198.5), 0], 3, 4],
+      [0, 1, [expect.closeTo(-10, 1), 0]],
+      [[expect.closeTo(210, 1), 0], 3, 4],
     ]);
     expect(place([bridge(0, 200, 0, 10)], along(0, 40, 160))!.rest).toEqual([]);
+  });
+
+  it("lifts it on a low bridge too, but not where the deck ends in the ground", () => {
+    expect(place([bridge(0, 200, 0, 0.2)], along(0))!.lifted).toHaveLength(1);
+    const inSlope = bridge(0, 200, 0, 10);
+    inSlope.points[0].ground = inSlope.points[1].ground = 5;
+    const [points] = place([inSlope], along(0))!.lifted;
+    // The deck comes out of the slope over 50 m, in which it rises by 10 m.
+    expect(points[0].x).toBeCloseTo(((5 - 0.3) / 15) * 50, 1);
   });
 
   it("leaves what is not on a bridge", () => {
@@ -194,9 +203,9 @@ describe("OnDecks", () => {
   });
 
   it("measures the height above the terrain as the map exaggerates it", () => {
-    const low: DeckCourse = { ...deck([]), points: [0, 200].map((x) => ({ x, y: 0, base: 100, offset: 0.2, ground: 99.95 })) };
+    const low: DeckCourse = { ...deck([]), points: [0, 200].map((x) => ({ x, y: 0, base: 100, offset: 0.2, ground: 100.2 })) };
     const at = (exaggeration: number) => new OnDecks([low], () => [], exaggeration).place(along(0));
-    expect(at(1)).toBeUndefined();
-    expect(at(3)?.lifted).toHaveLength(1);
+    expect(at(1)?.lifted).toHaveLength(1);
+    expect(at(3)).toBeUndefined();
   });
 });
