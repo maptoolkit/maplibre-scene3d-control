@@ -1,12 +1,15 @@
+import type { FilterSpecification } from "maplibre-gl";
 import type { Ground } from "../bridges/types";
-import { kindOf } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
 import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
-import { buildTunnels } from "./tunnels";
-import { TUNNEL_COLORS, tunnelFilter, widthOf, type TunnelKind, type TunnelPart, type TunnelPiece } from "./types";
+import { tunnelSteps } from "./tunnels";
+import { isCoveredKind, TUNNEL_COLORS, tunnelKindOf, widthOf, type TunnelKind, type TunnelPart, type TunnelPiece } from "./types";
+
+/** Built or not: a path may end at one that is not. */
+const TUNNELS = ["==", ["get", "crossing"], "tunnel"] as unknown as FilterSpecification;
 
 /** City railways run under the streets: a walk along one would end up down there, and hardly any line of an app does. */
 const UNDER_STREETS: readonly TunnelKind[] = ["light_rail", "tram"];
@@ -41,11 +44,12 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   }
 
   protected pieces(scope: Scope): TunnelPiece[] {
-    const { kinds, tileZoom } = this.options;
+    // Without the takeover the style's lines of the others would show as well.
+    const kinds = this.takeover ? this.options.kinds : this.options.kinds.filter((k) => !isCoveredKind(k));
     const cut = this.cutter(scope);
-    return this.query(scope, tunnelFilter(kinds, tileZoom)).flatMap((feature) => {
+    return this.query(scope, TUNNELS).flatMap((feature) => {
       const { properties } = feature;
-      const kind = kindOf(properties, kinds) as TunnelKind | undefined;
+      const kind = tunnelKindOf(properties, kinds);
       return kind
         ? cut(feature).map((piece) => ({ ...piece, ...this.lookOf(feature), kind, ramp: properties?.ramp === 1, layer: Number(properties?.layer ?? -1) }))
         : [];
@@ -55,11 +59,14 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected *build(pieces: TunnelPiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const ways = pieces.length ? this.ways(scope) : [];
     yield;
-    const tunnels = buildTunnels(pieces, ground, this.recall(scope), ways);
+    const inside = () => this.query(scope, TUNNELS).flatMap((feature) => this.cutter(scope)(feature).map(({ points }) => points));
+    const tunnels = yield* tunnelSteps(pieces, ground, this.recall(scope), ways, inside, pieces.length ? this.bridgesBeside(scope) : []);
     this.remember(scope, tunnels);
     yield;
     // A portal has room for the end of the road.
     this.taken = this.options.models === false ? tunnels.flatMap(({ mouths }) => mouths).map((line) => line.map(scope.toMercator)) : [];
+    // The style keeps the lines of these kinds, but for those that are down here.
+    this.takenTunnels = tunnels.filter(({ kind }) => isCoveredKind(kind)).map(({ stations }) => stations.map(({ x, y }) => scope.toMercator([x, y])));
     const looks = looksAlong(pieces);
     this.ribbons = tunnels.map(({ kind, stations }) => {
       const sides = sidesOf(stations);

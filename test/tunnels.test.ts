@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Point, Road } from "../src/bridges/types";
+import type { BridgeKind, Point, Road } from "../src/bridges/types";
 import { VERTEX_FLOATS } from "../src/mesh";
 import { buildTunnelMesh } from "../src/tunnels/mesh";
-import { buildTunnels } from "../src/tunnels/tunnels";
-import type { TunnelPiece } from "../src/tunnels/types";
+import { buildTunnels, RECESS_M } from "../src/tunnels/tunnels";
+import { TUNNEL_KINDS, tunnelKindOf, type TunnelPiece } from "../src/tunnels/types";
 
 const piece = (points: Point[], extra: Partial<TunnelPiece> = {}): TunnelPiece => ({
   points,
@@ -123,6 +123,188 @@ describe("buildTunnels", () => {
     );
     expect(stations[0].x).toBeCloseTo(-8);
     expect(stations[0].base).toBeCloseTo(500);
+  });
+});
+
+describe("buildTunnels at bridges", () => {
+  const tunnel = piece([
+    [0, 0],
+    [1000, 0],
+  ]);
+  const bridge = (from: number, to: number, kind: BridgeKind = "motorway") => ({
+    points: [
+      [from, 0],
+      [to, 0],
+    ] as Point[],
+    kind,
+  });
+  /** A gorge in front of the mountain: its wall is steeper than any foot of a slope. */
+  const gorge = (x: number) => (x < 0 ? 500 + Math.max(x, -40) * 2 : mountain(x));
+  const portalsAt = (bridges: ReturnType<typeof bridge>[], ground = gorge, ways: Road[] = []) => {
+    const [{ stations, portals }] = buildTunnels([tunnel], ground, undefined, ways, undefined, bridges);
+    return { start: stations[0], portals };
+  };
+
+  it("has a portal right where the deck ends, at the height of the ground there", () => {
+    const { start, portals } = portalsAt([bridge(-200, 0)]);
+    expect(start).toMatchObject({ x: 0, base: 500 });
+    expect(portals).toHaveLength(1);
+    const [front, end] = portals[0];
+    expect(front.x).toBeCloseTo(-RECESS_M);
+    expect(front.base).toBe(500);
+    expect(end).toMatchObject({ x: 0, base: 500 });
+    expect(new Set(portals[0].map(({ roof }) => roof)).size).toBe(1);
+  });
+
+  it("has one at both ends of a tunnel between two bridges", () => {
+    expect(portalsAt([bridge(-200, 0), bridge(1000, 1010)]).portals).toHaveLength(2);
+  });
+
+  it("keeps off a street that crosses above, also at a bridge", () => {
+    const street = (at: number) => [road([[at, -50], [at, 50]])]; // prettier-ignore
+    const [first] = portalsAt([bridge(-200, 0)], mountain).portals;
+    const { at: length } = first[first.length - 1];
+    expect(portalsAt([bridge(-200, 0)], mountain, street(7)).portals).toHaveLength(0);
+    expect(portalsAt([bridge(-200, 0)], mountain, street(length + 9)).portals).toHaveLength(1);
+    const [short] = portalsAt([bridge(-200, 0)], mountain, street(length - 1)).portals;
+    expect(short[0]).toEqual(first[0]);
+    const { x, base, roof } = short[short.length - 1];
+    expect(base + roof).toBeLessThan(mountain(x));
+  });
+
+  it("has none where the ground does not cover the tunnel, and none at the bridge of another kind of way", () => {
+    expect(portalsAt([bridge(-200, 0)], () => 100).portals).toHaveLength(0);
+    expect(portalsAt([bridge(-200, 0, "railway")]).portals).toHaveLength(0);
+  });
+
+  it("has none at a junction of bridges, whose decks may be higher", () => {
+    expect(portalsAt([bridge(-200, 200)]).portals).toHaveLength(0);
+    expect(portalsAt([bridge(-200, 0), bridge(0, -100)]).portals).toHaveLength(0);
+  });
+
+  it("does not move out below the deck that comes over a short piece of ground", () => {
+    const way = [
+      road([
+        [-20, 0],
+        [0, 0],
+      ]),
+    ];
+    expect(portalsAt([], gorge, way).start.x).toBeCloseTo(-12);
+    expect(portalsAt([bridge(-200, -20)], gorge, way).start).toMatchObject({ x: 0, base: 500 });
+    expect(portalsAt([bridge(-200, -20)], gorge, way).portals).toHaveLength(1);
+    // A bridge behind the mouth is another one.
+    expect(portalsAt([bridge(20, 200)], gorge, way).start.x).toBeCloseTo(-12);
+  });
+});
+
+describe("tunnels of paths and service roads", () => {
+  const kinds = ["path", "steps", "service"] as const;
+  const ways: Road[] = [
+    { points: [ROADS[0].points[0], [0, 0]], width: 0, family: "path" },
+    { points: [[1000, 0], ROADS[1].points[1]], width: 6, family: "road" },
+  ];
+  const line = (...points: Point[]) => piece(points, { kind: "path" });
+
+  it.each(kinds)("a %s runs through a mountain like a road", (kind) => {
+    const pieces = [
+      piece(
+        [
+          [0, 0],
+          [1000, 0],
+        ],
+        { kind },
+      ),
+    ];
+    const [tunnel] = buildTunnels(pieces, mountain, undefined, ways);
+    for (const s of tunnel.stations) expect(s.base).toBeCloseTo(500 + 0.02 * s.x, 0);
+    expect(tunnel.portals).toHaveLength(2);
+  });
+
+  it.each(kinds)("a %s stays on the ground where nothing rises above it", (kind) => {
+    const under = (ground: (x: number) => number) =>
+      buildTunnels(
+        [
+          piece(
+            [
+              [0, 0],
+              [40, 0],
+            ],
+            { kind },
+          ),
+        ],
+        ground,
+      );
+    expect(under(() => 100)).toHaveLength(0);
+    // A street that goes down, and a hump in the terrain.
+    expect(under((x) => 100 - x * 0.3)).toHaveLength(0);
+    expect(under((x) => 100 + (x > 10 && x < 30 ? 2 : 0))).toHaveLength(0);
+    // The bank of a railway.
+    expect(under((x) => 100 + (x > 10 && x < 30 ? 5 : 0))).toHaveLength(1);
+  });
+
+  it("begins at a bridge like a road's, but only where the terrain rises above it", () => {
+    const bridge = (kind: BridgeKind) => ({ points: [[-200, 0], [0, 0]] as Point[], kind }); // prettier-ignore
+    const portals = (ground: (x: number) => number, kind: BridgeKind) =>
+      buildTunnels([line([0, 0], [1000, 0])], ground, undefined, [], undefined, [bridge(kind)]).flatMap(({ portals }) => portals).length;
+    expect(portals(mountain, "path")).toBe(1);
+    // It may go on as a road there, not as a track.
+    expect(portals(mountain, "minor")).toBe(1);
+    expect(portals(mountain, "railway")).toBe(0);
+    expect(portals(() => 500, "path")).toBe(0);
+  });
+
+  it("leaves a network on the ground that is below a bank only here and there", () => {
+    const network = [line([0, 0], [300, 0]), line([300, 0], [600, 0]), line([300, 0], [700, 200])];
+    expect(buildTunnels(network, (x) => (x > 100 && x < 130 ? 105 : 100))).toHaveLength(0);
+    expect(buildTunnels(network, (x) => (x > 100 && x < 500 ? 105 : 100))).toHaveLength(3);
+  });
+
+  it("does not take a road's tunnel along that stays where it is", () => {
+    const [road, ...others] = buildTunnels(
+      [
+        piece([
+          [0, 0],
+          [100, 0],
+        ]),
+        piece(
+          [
+            [100, 0],
+            [140, 0],
+          ],
+          { kind: "service" },
+        ),
+      ],
+      () => 100,
+    );
+    expect(road.kind).toBe("motorway");
+    expect(others).toHaveLength(0);
+  });
+
+  it("ends level at another tunnel, not on the mountain above", () => {
+    const main: Point[] = [
+      [500, -500],
+      [500, 500],
+    ];
+    const gallery = line([0, 0], [500, 0]);
+    const [{ stations, portals }] = buildTunnels([gallery], mountain, undefined, ways, () => [gallery.points, main]);
+    expect(stations[stations.length - 1].base).toBeCloseTo(500);
+    expect(portals).toHaveLength(1);
+  });
+
+  it("goes by its length where both ends are out of view", () => {
+    const at = (length: number) => buildTunnels([{ ...line([0, 0], [length, 0]), open: [true, true] }], () => 100);
+    expect(at(60)).toHaveLength(0);
+    expect(at(400)).toHaveLength(1);
+  });
+
+  it("are none inside a building or between the places of a car park", () => {
+    const kindOf = (properties: Record<string, unknown>) => tunnelKindOf(properties, TUNNEL_KINDS);
+    expect(kindOf({ type: "path", subtype: "cycleway" })).toBe("path");
+    expect(kindOf({ type: "steps", indoor: 1 })).toBeUndefined();
+    expect(kindOf({ type: "service", service: "driveway" })).toBe("service");
+    expect(kindOf({ type: "service", service: "parking_aisle" })).toBeUndefined();
+    expect(kindOf({ type: "primary", indoor: 1 })).toBe("primary");
+    expect(kindOf({ type: "primary", landmark: 1 })).toBeUndefined();
   });
 });
 

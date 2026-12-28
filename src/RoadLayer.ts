@@ -2,9 +2,10 @@ import type { FilterSpecification } from "maplibre-gl";
 import { linesOf, MeshLayer, type Cutter, type Piece, type Scope, type TileFeature } from "./MeshLayer";
 import { SIGHT } from "./bridges/approaches";
 import { cutter, type GroundCut } from "./groundLines";
+import type { Steps } from "./mesh";
 import type { DeckCourse } from "./appLines/onDecks";
 import type { Look, RibbonPoint } from "./styleLines";
-import { deckLabels, type DeckLabels, type LabelLine } from "./bridges/labels";
+import { deckLabelSteps, type DeckLabels, type LabelLine } from "./bridges/labels";
 import { familyOf, type Bridge } from "./bridges/network";
 import { BRIDGE_PROFILES, kindOf, RAMP_WIDTH, ROAD_WIDTHS, type BridgeKind, type BridgePiece, type Ground, type Point, type Road } from "./bridges/types";
 import { DECK_LAYER, Decks, decksOf, MODEL_ZOOM, ON_LANDMARK, onDecks, onModel, type LandmarkOptions } from "./landmarks/decks";
@@ -48,36 +49,46 @@ export interface LabelOptions {
   onLabels?: (labels: DeckLabels) => void;
 }
 
+/** Tunnels that the style draws until the terrain shows a rise above them. That on a landmark is one of its ways. */
+const TUNNELS = ["all", ["==", ["get", "crossing"], "tunnel"], ["!=", ["get", "landmark"], 1]] as unknown as FilterSpecification;
+const isTunnel = ({ properties }: TileFeature) => properties?.crossing === "tunnel" && properties.landmark !== 1;
+
+/** What a layer draws instead of the style, in mercator. */
+interface Taken {
+  lines: Point[][];
+  /** Other ways than those on the ground that `lines` are about, too. */
+  from?: FilterSpecification;
+  /** Tunnels. A way that runs right above one of them stays. */
+  tunnels: Point[][];
+  onFlat: boolean;
+}
+
 /** Which ways on the ground the layers draw instead of the style, and what the ground keeps of them. */
 export class Takeover {
-  /** By layer, in mercator. */
-  private readonly taken = new Map<string, { lines: Point[][]; from?: FilterSpecification; onFlat: boolean }>();
+  private readonly taken = new Map<string, Taken>();
   private ids: (number | string)[] = [];
   private key = "";
   private last = "";
 
   constructor(private readonly onGround: (cut: GroundCut) => void) {}
 
-  /** `taken` after a build, `from` other ways than those on the ground, too; without one, only other tiles may have loaded. */
-  settle(
-    layer: string,
-    taken: { lines: Point[][]; from?: FilterSpecification; onFlat: boolean } | undefined,
-    scope: Scope,
-    cut: Cutter,
-    query: (filter: FilterSpecification, anyZoom?: boolean) => TileFeature[],
-  ) {
+  /** `taken` after a build; without one, only other tiles may have loaded. */
+  settle(layer: string, taken: Taken | undefined, scope: Scope, cut: Cutter, query: (filter: FilterSpecification, anyZoom?: boolean) => TileFeature[]) {
     if (taken) this.taken.set(layer, taken);
     // Without terrain most of the layers draw nothing.
     const now = [...this.taken.values()].filter(({ onFlat }) => onFlat || !scope.flat);
     const all = now.flatMap(({ lines }) => lines);
     const others = now.flatMap(({ from }) => (from ? [from] : []));
-    if (!all.length && !this.key) return;
-    const without = cutter(all.map((line) => line.map(scope.fromMercator)));
+    const tunnels = now.flatMap(({ tunnels }) => tunnels);
+    if (!all.length && !tunnels.length && !this.key) return;
+    const [withoutLines, withoutTunnels] = [all, tunnels].map((lines) => cutter(lines.map((line) => line.map(scope.fromMercator))));
+    const without = (feature: TileFeature) => (isTunnel(feature) ? withoutTunnels : withoutLines);
     // Not from coarse terrain while tiles still load: every change makes MapLibre draw the ground anew.
     if (taken && scope.loaded) {
       // The ways on the ground as the layers read them anyway, and what else is asked for.
       const from = all.length ? [...query(ON_GROUND), ...(others.length ? query(["all", ["!", ON_GROUND], ["any", ...others]] as never) : [])] : [];
-      const found = from.filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(points).cut));
+      if (tunnels.length) from.push(...query(TUNNELS));
+      const found = from.filter((f) => f.id !== undefined && cut(f).some(({ points }) => without(f)(points).cut));
       this.ids = [...new Set(found.map(({ id }) => id!))];
     }
     const { ids } = this;
@@ -90,7 +101,7 @@ export class Takeover {
       ids,
       properties: features.map(({ properties }) => ({ ...properties })),
       features: features.flatMap((feature) => {
-        const rest = cut(feature).flatMap(({ points }) => without(points).rest);
+        const rest = cut(feature).flatMap(({ points }) => without(feature)(points).rest);
         const coordinates = rest.map((line) => line.map((p) => scope.toLngLat(p).toArray().map(rounded)));
         // A plain object: the properties MapLibre hands out have no prototype, and its worker takes only those with one.
         return coordinates.length
@@ -145,11 +156,13 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   protected taken: Point[][] = [];
   /** Which other ways than those on the ground it draws instead of the style. */
   protected takenFrom?: FilterSpecification;
+  /** The tunnels it draws instead of the style, in mercator. */
+  protected takenTunnels: Point[][] = [];
   /** Shared by the layers of the same roads: a way may lead from a bridge into a tunnel. */
   protected readonly takeover?: Takeover;
 
   protected settle(scope: Scope, built: boolean) {
-    const taken = built ? { lines: this.taken, from: this.takenFrom, onFlat: this.onFlat } : undefined;
+    const taken = built ? { lines: this.taken, from: this.takenFrom, tunnels: this.takenTunnels, onFlat: this.onFlat } : undefined;
     this.takeover?.settle(this.id, taken, scope, this.cutter(scope), (filter, anyZoom) => this.query(scope, filter, undefined, anyZoom));
   }
 
@@ -258,7 +271,7 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   }
 
   /** The arrows, names and shields that belong on the decks. */
-  protected label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope, { labelLayer, onLabels }: LabelOptions) {
+  protected *label(bridges: Bridge[], pieces: BridgePiece[], scope: Scope, { labelLayer, onLabels }: LabelOptions): Steps<void> {
     if (!labelLayer || !onLabels) return;
     const { sourceLayer } = this.tiles;
     const cut = this.cutter(scope);
@@ -269,7 +282,8 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
         const { name, ref } = properties;
         for (const { points } of cut(feature)) lines.push({ points, properties, sourceLayer: labelLayer, name: !!name, symbols: !!ref });
       }
+    yield;
     const { map, toLngLat } = scope;
-    onLabels(deckLabels(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
+    onLabels(yield* deckLabelSteps(bridges, lines, { toLngLat, exaggeration: map.getTerrain()?.exaggeration ?? 1, lat: map.getCenter().lat }));
   }
 }

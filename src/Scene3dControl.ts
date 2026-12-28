@@ -15,7 +15,7 @@ import type {
 import { AppLines, hasAppLines } from "./appLines/AppLines";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
-import { DEFAULT_TUNNELS, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
+import { isCoveredKind, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
 import { LandmarkLayer } from "./landmarks/LandmarkLayer";
 import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK } from "./landmarks/decks";
 import { LiftLayer } from "./lifts/LiftLayer";
@@ -25,7 +25,7 @@ import { GroundLines } from "./groundLines";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BridgeAreaColor } from "./bridges/deckColor";
-import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeKind, type BridgePart } from "./bridges/types";
+import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeColors, type BridgeKind } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -145,10 +145,10 @@ export interface Scene3dManifest {
     tile_zoom?: number;
     /**
      * CSS colours that replace the defaults: that of the style's layer `road_bridge_area`, as it looks on the flat map,
-     * and a grey for `steel`. Tracks and paths are the style's own lines on the deck; `rail`, the colour of the rails
-     * until 0.11, is no longer read.
+     * and a grey for `steel`. `deck` is one for the decks of all kinds; those per kind (`motorway`, `ramp`, `ballast`,
+     * `path`, `rail`), which styles still bring, are no longer read.
      */
-    colors?: Partial<Record<BridgePart | "rail", string>>;
+    colors?: BridgeColors & Partial<Record<"motorway" | "ramp" | "ballast" | "path" | "rail", string>>;
   };
   /**
    * The style's aerial lifts in 3D while the map has terrain, instead of their lines on the ground: ropes on pylons with
@@ -177,7 +177,7 @@ export interface Scene3dManifest {
     "source-layer"?: string;
     /** `false` leaves out the portals: only the style's own lines, under the terrain (default `true`). */
     models?: boolean;
-    /** The kinds to build, values of the tiles' `type`; all but `"path"` when missing. Service roads always keep their lines on the ground. */
+    /** The kinds to build, values of the tiles' `type`; all when missing. Paths, stairs and service roads only where the terrain rises over them. */
     types?: TunnelKind[];
     /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14). */
     tile_zoom?: number;
@@ -277,7 +277,7 @@ const ROADS_SOURCE = "mtk";
 /** What a style without anything in 3D gets on terrain, see `linesOverTerrain`. */
 const LINES_ONLY: Partial<Scene3dManifest> = {
   bridges_3d: { models: false },
-  tunnels_3d: { models: false, types: TUNNEL_KINDS },
+  tunnels_3d: { models: false },
   lifts_3d: { models: false, types: Object.keys(LIFT_PROFILES) as LiftKind[] },
 };
 const isFlat = (scene: Scene3dManifest | null) => !scene || !(usesBuildingsSource(scene) || scene.bridges_3d || scene.tunnels_3d || scene.lifts_3d);
@@ -306,7 +306,7 @@ function liftsOf(scene: Scene3dManifest) {
 }
 /** `tunnels_3d` with its defaults. */
 function tunnelsOf(scene: Scene3dManifest) {
-  const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = DEFAULT_TUNNELS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
+  const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = TUNNEL_KINDS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: TUNNEL_KINDS.filter((k) => types.includes(k)) };
 }
 /** `symbol-height-offset`, which puts symbols onto a deck, came with MapLibre GL JS 6.6. */
@@ -858,9 +858,11 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (tunnels_3d) {
       const options = tunnelsOf(scene);
       const { opacity, colors } = tunnels_3d;
+      // Whether the others leave the ground depends on the terrain: the style keeps their lines, see Takeover.
+      const ownKinds = options.kinds.filter((k) => !isCoveredKind(k));
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
-      this.addTerrainLayer(position, options, "tunnels", tunnelFilter(options.kinds, options.tileZoom), () => {
+      this.addTerrainLayer(position, options, "tunnels", tunnelFilter(ownKinds, options.tileZoom), () => {
         return new TunnelLayer({
           id: `${prefix}tunnels_3d`,
           ...options,
