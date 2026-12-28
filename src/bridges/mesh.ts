@@ -400,6 +400,14 @@ function addRopes(mesh: MeshBuilder, { half, at }: Deck, { from, to }: Run) {
     }
   });
 }
+/** Between two decks in one outline is a deck up to this gap (m). */
+const WIDEST_GAP = 16;
+/** Wide enough to find every deck across such a gap. */
+const OUTLINE_CELL = 40;
+/** Another deck goes on where it covers what is this far (m) beyond the edge. */
+const BEYOND_EDGE = 0.6;
+/** A path's deck lies on the ground up to this height (m): no parapet across a road there. */
+const ON_GROUND = 1;
 /** What is left beside the cables is no stretch of its own up to this length (m). */
 const SHORT_PART = 10;
 
@@ -411,10 +419,17 @@ interface Segment {
   a: Frame;
   b: Frame;
   station: Station;
+  outlines: Station["outlines"];
   family: Family;
 }
 /** Who carries a way at this distance along it, if that is another one. */
 const hostAt = ({ stations }: Bridge, at: number) => stations.find((s) => s.at >= at - 0.01)?.host;
+/** The outlines a station lies in. Those drawn a little short of the abutment count for the next station too. */
+const outlinesOf = ({ stations, approach, length }: Bridge, i: number) => {
+  const { outlines, at } = stations[i];
+  if (outlines?.length || at < approach[0] - 0.01 || at > length - approach[1] + 0.01) return outlines;
+  return [stations[i - 1], stations[i + 1]].find((s) => s?.outlines?.length)?.outlines ?? outlines;
+};
 /** The same place this far to the left of the axis, for what does not get wider with the deck. */
 const aside = (f: Frame, side: number): Frame => ({ ...f, x: f.x - f.dir[1] * side, y: f.y + f.dir[0] * side, spread: undefined });
 
@@ -444,15 +459,18 @@ export function* meshSteps(
   // Tracks and carriageways side by side, ramps joining: no parapet where another deck goes on.
   const cell = 24;
   const grid = new Grid<Segment>(cell);
+  /** What can be on one bridge with a way in an outline, which may be wide: those in outlines, and roads and sidewalks also without. */
+  const outlined = new Grid<Segment>(OUTLINE_CELL);
   /** What has a host. */
   const guests = new Grid<Segment>(HOST_CELL);
   const hosts = new Set<Bridge>();
   const isGuest = new Set<Bridge>();
   const put = ({ bridge, half, frames }: Deck, i: number) => {
     const [a, b] = [frames[i - 1], frames[i]];
-    const segment = { owner: bridge, half, a, b, station: bridge.stations[i], family: familyOf(bridge.kind) };
+    const segment = { owner: bridge, half, a, b, station: bridge.stations[i], outlines: outlinesOf(bridge, i), family: familyOf(bridge.kind) };
     const middle = [(a.x + b.x) / 2, (a.y + b.y) / 2] as const;
     grid.add(...middle, segment);
+    if (segment.outlines?.length || segment.family !== "track") outlined.add(...middle, segment);
     if (!segment.station.host) return;
     guests.add(...middle, segment);
     hosts.add(segment.station.host);
@@ -475,25 +493,31 @@ export function* meshSteps(
   // Beside the road such a track has a deck.
   for (const { deck, i } of inRoad) if (!onRoad.get(deck.bridge)![i - 1] || !onRoad.get(deck.bridge)![i]) put(deck, i);
   const isEdge = (bridge: Bridge, f: Frame, side: number) => {
-    const p = { x: f.x + f.left[0] * side, y: f.y + f.left[1] * side };
+    const at = (side: number) => ({ x: f.x + f.left[0] * side, y: f.y + f.left[1] * side });
+    const p = at(side);
+    const beyond = at(side + Math.sign(side) * BEYOND_EDGE);
     for (const { owner, half, a, b } of grid.near(p.x, p.y)) {
       if (owner === bridge) continue;
       const hit = closestWithin(p, a, b, half + 0.3);
-      if (hit && hit.d < half + 0.3 && Math.abs(a.base + a.deck + (b.base + b.deck - a.base - a.deck) * hit.t - f.base - f.deck) < 1.5) return false;
+      if (!hit || hit.d >= half + 0.3 || Math.abs(a.base + a.deck + (b.base + b.deck - a.base - a.deck) * hit.t - f.base - f.deck) >= 1.5) continue;
+      // One that only reaches the edge, a branch that begins on this deck or the end of a way, does not go on there.
+      if ((closestWithin(beyond, a, b, half + 0.3)?.d ?? Infinity) < half + 0.3) return false;
     }
     return true;
   };
 
   const places = new Map(all.map(({ bridge }, i) => [bridge, i]));
   /** What is beside it to the left and right on the same bridge: the road to a sidewalk, the tracks to a road. One bridge in reality, whatever is drawn between them. */
-  const gapsOf = (bridge: Bridge, f: Frame, station: Station, half: number): Gaps => {
+  const gapsOf = (bridge: Bridge, f: Frame, i: number, half: number): Gaps => {
+    const station = bridge.stations[i];
+    const outlines = outlinesOf(bridge, i);
     const family = familyOf(bridge.kind);
     const gaps: Gaps = [undefined, undefined];
-    for (const { owner, half: other, a, b, station: its, family: theirs } of grid.near(f.x, f.y)) {
+    for (const { owner, half: other, a, b, station: its, outlines: theirOutlines, family: theirs } of (outlines?.length ? outlined : grid).near(f.x, f.y)) {
       if (owner === bridge) continue;
       const isWalk = family !== theirs && family !== "track" && theirs !== "track";
       const isLevel = levelOf(its.layer) === levelOf(station.layer);
-      if (!isWalk && (!station.outlines?.length || !isLevel)) continue;
+      if (!isWalk && (!outlines?.length || !isLevel)) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const l2 = dx * dx + dy * dy;
@@ -509,11 +533,12 @@ export function* meshSteps(
       if (Math.abs(side) < ALONG * d) continue;
       const k = side > 0 ? 0 : 1;
       const width = d - half + rimOf(f, bridge) - other + rimOf(a, owner);
-      if (gaps[k] && gaps[k].width <= width) continue;
+      // How far one looks depends on the grid: those farther apart are never one deck, wherever the map's centre is.
+      if (width > WIDEST_GAP || (gaps[k] && gaps[k].width <= width)) continue;
       const base = a.base + (b.base - a.base) * t;
       const offset = a.deck + (b.deck - a.deck) * t;
       const fills = (family === "path") === (theirs === "path") ? places.get(bridge)! < places.get(owner)! : family === "path";
-      const isOne = (isWalk && d <= (bridge.width + owner.width) / 2 + BESIDE_DECK_M) || (isLevel && sharesOutline(its, station));
+      const isOne = (isWalk && d <= (bridge.width + owner.width) / 2 + BESIDE_DECK_M) || (isLevel && sharesOutline({ outlines: theirOutlines }, { outlines }));
       const isBeside = isOne && Math.abs(base + offset - f.base - f.deck) <= 1.5;
       if (!isBeside && !isLevel) continue;
       gaps[k] = { width, base, offset, fills, isBeside };
@@ -552,6 +577,11 @@ export function* meshSteps(
           a = b;
         }
       }
+  /** Whether the edge of a deck lies in the middle of a road on the ground. */
+  const isInRoadway = (f: Frame, side: number) => {
+    const p = { x: f.x + f.left[0] * side, y: f.y + f.left[1] * side };
+    return roadGrid.near(p.x, p.y).some(({ a, b, width }) => (closestWithin(p, a, b, width / 2)?.d ?? Infinity) < width / 2 - 0.5);
+  };
   /** Whether a pier at `f` would stand on a road or go through a deck below. */
   const blocked = (bridge: Bridge, f: Frame, halfWidth: number, thick: number, underside: number) =>
     [-halfWidth, 0, halfWidth].some((side) => {
@@ -667,7 +697,8 @@ export function* meshSteps(
     const thin = parts.every(({ run }) => THIN.includes(run.structure));
     const depth = Math.max(...parts.map((p) => p.depth));
 
-    const gaps = frames.map((f, i): Gaps => (onRoad.get(bridge)![i] ? [undefined, undefined] : gapsOf(bridge, f, bridge.stations[i], half)));
+    const isPath = familyOf(bridge.kind) === "path";
+    const gaps = frames.map((f, i): Gaps => (onRoad.get(bridge)![i] ? [undefined, undefined] : gapsOf(bridge, f, i, half)));
     addDeck(
       mesh,
       bridge,
@@ -678,7 +709,8 @@ export function* meshSteps(
         const { at: s, structure } = bridge.stations[i];
         const low = (s < before || s > bridge.length - after) && f.base + f.deck - f.ground < PARAPET_FROM;
         if (low || THIN.includes(structure)) return [false, false];
-        return [!gaps[i][0] && isEdge(bridge, f, half), !gaps[i][1] && isEdge(bridge, f, -half)];
+        const isOpen = (side: number) => isPath && f.base + f.deck - f.ground < ON_GROUND && isInRoadway(f, side);
+        return [!gaps[i][0] && isEdge(bridge, f, half) && !isOpen(half), !gaps[i][1] && isEdge(bridge, f, -half) && !isOpen(-half)];
       }),
       onRoad.get(bridge)!,
       gaps,
