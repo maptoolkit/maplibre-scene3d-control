@@ -778,6 +778,37 @@ describe("buildMesh", () => {
     expect(new Set(tops([track(0)]).map((v) => Math.round(v.y)))).toEqual(new Set([-3, 3]));
   });
 
+  it("keeps the parapet where a branch begins on the deck, and where a way ends at it", () => {
+    const along = (points: Point[], extra: Partial<BridgePiece> = {}) => piece(points, { kind: "railway", ...extra });
+    const track = along([[0, 0], [400, 0]]); // prettier-ignore
+    const branch = along([[150, 0], [230, 4], [310, 14], [400, 30]]); // prettier-ignore
+    const path = piece([[60, -20], [60, 0]], { kind: "path" }); // prettier-ignore
+    const kept = (y: number, from: number, to: number) =>
+      vertices(buildMesh(buildBridges([track, branch, path], valley))).filter(
+        (v) => v.offset > 0.7 && v.y * y > 0 && Math.abs(v.y - y) < 0.3 && v.x > from && v.x < to,
+      );
+    /** The longest stretch without. */
+    const longest = (y: number, from: number, to: number) => {
+      const at = [from, ...kept(y, from, to).map(({ x }) => x), to].sort((a, b) => a - b);
+      return Math.max(...at.map((x, i) => (i ? x - at[i - 1] : 0)));
+    };
+    expect(longest(-3, 20, 380)).toBeLessThan(10);
+    expect(longest(3, 20, 158)).toBeLessThan(10);
+    // Nothing between the two where they part.
+    expect(kept(3, 200, 225)).toEqual([]);
+  });
+
+  it("puts no parapet of a path on the ground across a road there", () => {
+    const flat = (x: number) => (x > 0 && x < 60 ? 97 : 100);
+    const bridges = buildBridges([piece([[0, 0], [100, 0]], { kind: "path" })], flat); // prettier-ignore
+    const road: Road = { points: [[62, 4], [140, 4]], width: 10, family: "road" }; // prettier-ignore
+    const parapets = (roads: Road[], y: number) =>
+      vertices(buildMesh(bridges, roads)).filter((v) => v.offset > 0.9 && v.x > 80 && Math.abs(v.y - y) < 0.4).length;
+    expect(parapets([], 1.5)).toBeGreaterThan(0);
+    expect(parapets([road], 1.5)).toBe(0);
+    expect(parapets([road], -1.5)).toBeGreaterThan(0);
+  });
+
   describe("a sidewalk beside a road", () => {
     const line = (y: number, extra: Partial<BridgePiece>) =>
       piece(

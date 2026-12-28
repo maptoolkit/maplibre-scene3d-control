@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBridges, type Bridge } from "../src/bridges/network";
-import type { BridgePiece, Point, Road } from "../src/bridges/types";
+import type { BridgeKind, BridgePiece, Ground, Point, Road } from "../src/bridges/types";
 
 const piece = (points: Point[], extra: Partial<BridgePiece> = {}): BridgePiece => ({ points, kind: "motorway", ...extra });
 const way = (points: Point[], family: Road["family"] = "road"): Road => ({ points, width: family === "path" ? 0 : 11, family });
@@ -16,6 +16,17 @@ const steepest = ({ stations }: Bridge) =>
   Math.max(...stations.slice(1).map((s, i) => Math.abs(s.base + s.camber - stations[i].base - stations[i].camber) / (s.at - stations[i].at)));
 
 describe("the heights of bridges", () => {
+  it("keep a path beside a road above a rise of the ground that is higher than the road's deck", () => {
+    const rise: Ground = (x, y) => (x <= 0 || x >= 200 ? 100 : y > 5 && x > 90 && x < 110 ? 106 : 95);
+    const along = (kind: BridgeKind, y: number): BridgePiece => ({ kind, points: [[0, y], [200, y]] }); // prettier-ignore
+    const bridges = buildBridges([along("primary", 0), along("path", 7)], rise);
+    const [road, path] = ["primary", "path"].map((kind) => bridges.find((b) => b.kind === kind)!);
+    expect(path.carried).toBe(true);
+    for (const s of path.stations.slice(1, -1)) expect(s.base + s.camber).toBeGreaterThan(s.ground);
+    // The road lies on the terrain as it is, and beyond the rise the path is at its height.
+    expect(path.stations[3].base).toBeCloseTo(road.stations[3].base);
+  });
+
   it("do not lift each other for ever in a knot", () => {
     // Over the middle of a bridge, and with both ends joined to its ends.
     const bridges = buildBridges(
