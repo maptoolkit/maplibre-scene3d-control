@@ -1,11 +1,12 @@
 import type { FilterSpecification } from "maplibre-gl";
 import { WIDTHS_MAX, type Scope, type TileOptions } from "../MeshLayer";
+import { areaOf } from "../area";
 import { overhangs } from "../groundLines";
 import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { looksAlong, type Look } from "../styleLines";
 import type { BridgeAreaColor } from "./deckColor";
-import { BRIDGE_PARTS, type Spread } from "./frames";
+import { BRIDGE_PARTS, framesOf, type Course, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
 import { levelOf, type OutlinesAt } from "./groups";
@@ -40,8 +41,6 @@ const SHIP_WATER = ["river", "harbour"];
 
 /** Size (m) of the cells in which it looks for outlines. */
 const OUTLINE_CELL = 100;
-/** Height (m) of the rows in which a polygon's edges are found. */
-const AREA_ROW = 8;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
@@ -193,17 +192,23 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const spreadOf = this.spreads(scope);
     const flareOf = this.flares(scope);
     const spreads = new Map<Bridge, Spread | undefined>();
+    const courses = new Map<Bridge, Course>();
+    const ribbonOf = (bridge: Bridge, along: (Look | undefined)[], spread?: Spread) => {
+      const course = framesOf(bridge, spread);
+      courses.set(bridge, course);
+      return deckRibbon(bridge, along, bare, spread, course);
+    };
     this.ribbons = bridges.map((bridge) => {
       const family = familyOf(bridge.kind);
       const along = looks(bridge.kind, bridge.stations, family);
       const spread = !bare && family === "road" ? spreadOf(along) : undefined;
       spreads.set(bridge, spread);
       if (spread) bridge.flare = flareOf(bridge, along);
-      return deckRibbon(bridge, along, bare, spread);
+      return ribbonOf(bridge, along, spread);
     });
     for (const { piece, bridge } of platforms) {
       const { properties = {}, tileZoom = this.tiles.tileZoom } = piece;
-      this.ribbons.push(deckRibbon(bridge, Array(bridge.stations.length - 1).fill({ properties, tileZoom }), bare));
+      this.ribbons.push(ribbonOf(bridge, Array(bridge.stations.length - 1).fill({ properties, tileZoom })));
     }
     yield;
     return yield* meshSteps(
@@ -212,6 +217,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       (bridge) => spreads.get(bridge),
       this.towers(bridges, scope),
       this.water(scope),
+      (bridge) => courses.get(bridge),
     );
   }
 
@@ -338,36 +344,4 @@ function along(points: Point[], share: number): Point {
   const [a, b] = [points[i - 1], points[i]];
   const t = Math.min(1, rest / (lengths[i] || 1));
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-}
-
-/** Whether a point lies in a polygon. It is asked for many points: only the edges at the height of one count. */
-function areaOf(rings: Point[][]): { box: [number, number, number, number]; has: (p: Point) => boolean } {
-  const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const [x, y] of rings[0]) {
-    if (x < box[0]) box[0] = x;
-    if (y < box[1]) box[1] = y;
-    if (x > box[2]) box[2] = x;
-    if (y > box[3]) box[3] = y;
-  }
-  const row = (y: number) => Math.floor((y - box[1]) / AREA_ROW);
-  let rows: [a: Point, b: Point][][] | undefined;
-  const index = () => {
-    const out: [Point, Point][][] = Array.from({ length: row(box[3]) + 1 }, () => []);
-    for (const ring of rings)
-      for (let i = 1; i < ring.length; i++) {
-        const [a, b] = [ring[i - 1], ring[i]];
-        const to = Math.min(out.length - 1, row(Math.max(a[1], b[1])));
-        for (let r = Math.max(0, row(Math.min(a[1], b[1]))); r <= to; r++) out[r].push([a, b]);
-      }
-    return out;
-  };
-  return {
-    box,
-    has: ([x, y]) => {
-      if (x < box[0] || x > box[2] || y < box[1] || y > box[3]) return false;
-      let inside = false;
-      for (const [a, b] of (rows ??= index())[row(y)]) if (a[1] > y !== b[1] > y && x < a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0])) inside = !inside;
-      return inside;
-    },
-  };
 }

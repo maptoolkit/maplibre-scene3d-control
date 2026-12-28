@@ -69,14 +69,16 @@ function index(ways: Road[], ends: FreeEnd[], sight: number) {
     const { points } = way;
     let used = false;
     for (let i = 1; i < points.length; i++) {
-      const [p, q] = [points[i - 1], points[i]];
+      const p = points[i - 1];
+      const q = points[i];
       const n = Math.max(1, Math.ceil(distance(p, q) / (cell * 0.75)));
       const on = (k: number): Point => [p[0] + ((q[0] - p[0]) * k) / n, p[1] + ((q[1] - p[1]) * k) / n];
       for (let k = 0; k < n; k++) {
-        const middle = on(k + 0.5);
-        if (!close.near(...middle).length) continue;
+        const x = p[0] + ((q[0] - p[0]) * (k + 0.5)) / n;
+        const y = p[1] + ((q[1] - p[1]) * (k + 0.5)) / n;
+        if (!close.near(x, y).length) continue;
         used = true;
-        segments.add(...middle, { way, a: on(k), b: on(k + 1) });
+        segments.add(x, y, { way, a: on(k), b: on(k + 1) });
       }
     }
     if (!used) continue;

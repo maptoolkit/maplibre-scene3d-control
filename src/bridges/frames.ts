@@ -55,8 +55,13 @@ export function flareAt({ flare, length }: Bridge, at: number): number {
   }, 1);
 }
 
-/** The bridge at every distance along it. */
-export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at: (distance: number) => Frame } {
+/** A bridge at each of its stations, and at every distance along it. */
+export interface Course {
+  frames: Frame[];
+  at: (distance: number) => Frame;
+}
+
+export function framesOf(bridge: Bridge, spread?: Spread): Course {
   const { stations } = bridge;
   const unit = (i: number): Point => {
     const [a, b] = [stations[i], stations[i + 1]];
@@ -87,8 +92,10 @@ export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at
       spread,
     };
   });
+  // Asked for places in a row: from the last one on, or from the start if it is before that.
+  let i = 0;
   const at = (distance: number): Frame => {
-    let i = 0;
+    if (!(stations[i].at < distance)) i = 0;
     while (i < stations.length - 2 && stations[i + 1].at < distance) i++;
     const [s, e] = [stations[i], stations[i + 1]];
     const t = Math.max(0, Math.min(1, (distance - s.at) / (e.at - s.at || 1)));
@@ -110,18 +117,20 @@ export function framesOf(bridge: Bridge, spread?: Spread): { frames: Frame[]; at
 }
 
 /** A point beside the axis: on the deck's height plus `offset`. */
-export const beside = (f: Frame, side: number, offset: number): Vertex => [
-  f.x + f.left[0] * side,
-  f.y + f.left[1] * side,
-  f.base,
-  f.deck + offset,
-  ...growth(f, f.left, side),
-];
+export function beside(f: Frame, side: number, offset: number): Vertex {
+  const { left, spread } = f;
+  const x = f.x + left[0] * side;
+  const y = f.y + left[1] * side;
+  if (!spread) return [x, y, f.base, f.deck + offset, 0, 0, 0];
+  const share = shareOf(spread, side);
+  return [x, y, f.base, f.deck + offset, left[0] * share, left[1] * share, spread.index];
+}
+const shareOf = ({ half }: Spread, side: number) => Math.max(-1, Math.min(1, side / half));
 
 /** How a point beside the axis moves as the deck gets wider: the edges with it, what is farther in by its share. */
 export function growth({ spread }: Frame, left: Point, side: number): [number, number, number] {
   if (!spread) return [0, 0, 0];
-  const share = Math.max(-1, Math.min(1, side / spread.half));
+  const share = shareOf(spread, side);
   return [left[0] * share, left[1] * share, spread.index];
 }
 
