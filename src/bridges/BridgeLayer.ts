@@ -27,6 +27,9 @@ import {
 
 /** How many stretches between towers the layer keeps in mind. */
 const KNOWN_MAX = 200;
+/** The types of water with ships. Lakes and lagoons have low bridges, however wide they are, and the sea has both kinds. */
+const SHIP_WATER = ["river", "harbour"];
+
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
   /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
@@ -113,7 +116,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
     yield;
-    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways);
+    const bridges = yield* bridgeSteps(pieces, ground, this.recall(scope), ways, this.water(scope, SHIP_WATER));
     this.remember(scope, bridges);
     yield;
     this.label([...bridges, ...lifted], [...pieces, ...this.flagged], scope, this.options);
