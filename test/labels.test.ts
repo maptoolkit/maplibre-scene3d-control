@@ -41,7 +41,7 @@ describe("deckLabels", () => {
   });
 
   it("leaves out what crosses below, runs beside it or is another kind of road", () => {
-    expect(labels([line([[200, -300], [200, 300]])])).toEqual([]); // prettier-ignore
+    expect(placed(labels([line([[200, -300], [200, 300]])]))).toEqual([]); // prettier-ignore
     expect(labels([line([[0, 12], [400, 12]])])).toEqual([]); // prettier-ignore
     expect(labels([line([[0, 0], [400, 0]], { properties: { type: "railway", name: "S1" } })])).toEqual([]); // prettier-ignore
   });
@@ -55,5 +55,35 @@ describe("deckLabels", () => {
     expect(placed(features)[0].properties[LABEL_HEIGHT]).toBeCloseTo(200, 0);
     const blocked = new Set(features.filter((f) => f.properties[LABEL_SOURCE] === BLOCKER).map((f) => f.properties[LABEL_HEIGHT]));
     for (const h of [200, 120]) expect(blocked).toContain(h);
+  });
+
+  describe("with another deck over it", () => {
+    const over = (points: Point[]) => buildBridges([{ points: [[0, 0], [400, 0]], kind: "motorway" }, { points, kind: "railway", layer: 2 }], (x, y) => (Math.abs(y) >= 200 ? 110 : trench(x))); // prettier-ignore
+    const names = (points: Point[]) => {
+      const bridges = over(points);
+      const road = [line([[0, 0], [400, 0]], { symbols: false })]; // prettier-ignore
+      return placed(deckLabels(bridges, road, scope).features).map((f) => f.geometry.coordinates as number[][]);
+    };
+    /** Where the symbol is: in the middle of its line. */
+    const middles = (lines: number[][][]) => lines.map((l) => (l[0][0] + l[l.length - 1][0]) / 2);
+
+    it("puts the name beside a railway that crosses above", () => {
+      const across = middles(names([[200, -200], [200, 200]])); // prettier-ignore
+      expect(across.length).toBeGreaterThan(0);
+      for (const x of across) expect(Math.abs(x - 200)).toBeGreaterThan(15);
+    });
+
+    it("leaves the names out where the other deck covers it all along", () => {
+      expect(names([[0, 0], [400, 0]])).toEqual([]); // prettier-ignore
+    });
+  });
+
+  it("blocks the name of a street below, also of a low deck without a name", () => {
+    const low = buildBridges([{ points: [[0, 0], [60, 0]], kind: "railway" }], () => 100); // prettier-ignore
+    const street = line([[30, -100], [30, 100]], { properties: { type: "secondary", name: "Kingston Street" } }); // prettier-ignore
+    const { features } = deckLabels(low, [street], scope);
+    expect(features).toHaveLength(1);
+    expect(features[0].properties).toMatchObject({ [LABEL_SOURCE]: BLOCKER, [LABEL_HEIGHT]: 100 });
+    expect(features[0].geometry.coordinates).toEqual([30, 0]);
   });
 });

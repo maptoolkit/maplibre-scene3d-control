@@ -1,4 +1,4 @@
-import { closest, Grid, type Bridge } from "./network";
+import { closest, crossing, Grid, type Bridge } from "./network";
 import { typeOf, type Point } from "./types";
 
 /** A line of the tiles that carries symbols: a road with its arrows, a street's name, a route's shield. */
@@ -38,6 +38,15 @@ export const ICON_REACH_M = 8;
 const BLOCKER_PX = 20;
 /** A deck lower than this (m) leaves the labels on the ground: they lie on it as good as right. */
 const BLOCKED_ABOVE_M = 2.5;
+/** A deck covers another one that is this much (m) lower. */
+const COVERED_M = 1;
+/** So far (m) to both sides of a symbol nothing is to cover the deck, and in these steps it moves aside, up to half the way to the next one. */
+const CLEAR_M = 16;
+const ASIDE_M = 12;
+/** How often (m) one looks for that: no deck is narrower. */
+const PROBE_M = 3;
+/** A street's name gives way to a deck across it as soon as that is so wide (px). */
+const ACROSS_PX = 8;
 /** Symbols lie this far (m) above the deck. */
 export const ABOVE_DECK_M = 0.1;
 
@@ -139,6 +148,22 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
     }
   }
 
+  const decks = new Grid<{ bridge: Bridge; i: number }>(24);
+  for (const bridge of bridges)
+    for (let i = 1; i < bridge.stations.length; i++) {
+      const [a, b] = [bridge.stations[i - 1], bridge.stations[i]];
+      decks.add((a.x + b.x) / 2, (a.y + b.y) / 2, { bridge, i });
+    }
+  /** Whether another deck lies over this point of one. */
+  const isCovered = (own: Bridge, p: Point, height: number) =>
+    decks.near(...p).some(({ bridge: { stations, width }, i }) => {
+      const [a, b] = [stations[i - 1], stations[i]];
+      // The cheap question first: most are not higher.
+      if (stations === own.stations || Math.max(a.base + a.camber, b.base + b.camber) < height + COVERED_M) return false;
+      const { t, d } = closest(p, [a.x, a.y], [b.x, b.y]);
+      return d < width / 2 && a.base + a.camber + (b.base + b.camber - a.base - a.camber) * t > height + COVERED_M;
+    });
+
   for (const bridge of bridges) {
     const { stations } = bridge;
     /** The point of the deck this far from its start. */
@@ -150,6 +175,7 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
       const mix = (x: number, y: number) => x + (y - x) * t;
       return {
         p: [mix(a.x, b.x), mix(a.y, b.y)] as Point,
+        level: mix(a.base + a.camber, b.base + b.camber),
         height: mix(a.base, b.base) * exaggeration + mix(a.camber, b.camber),
         ground: mix(a.ground, b.ground) * exaggeration,
       };
@@ -159,6 +185,18 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
       ...stations.filter((s) => s.at > from + 0.5 && s.at < to - 0.5).map((s): Point => [s.x, s.y]),
       deck(to).p,
     ];
+    /** Every few metres along the bridge, whether another deck covers it. */
+    const covered: (boolean | undefined)[] = [];
+    const isFree = (at: number, reach: number) => {
+      for (let k = Math.ceil((at - reach) / PROBE_M); k * PROBE_M <= at + reach; k++) {
+        if (covered[k] === undefined) {
+          const { p, level } = deck(k * PROBE_M);
+          covered[k] = isCovered(bridge, p, level);
+        }
+        if (covered[k]) return false;
+      }
+      return true;
+    };
     let labelled = false;
     for (const { line, reversed, from, to } of stretches(bridge, segments)) {
       labelled = true;
@@ -177,11 +215,19 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
           geometry: { type: "LineString", coordinates: (reversed ? points.reverse() : points).map(lngLat) },
         });
       };
+      /** The place closest to this one that no other deck covers. */
+      const clear = (at: number) => {
+        for (let k = 0; k * ASIDE_M < step / 2; k++)
+          for (const place of k ? [at + k * ASIDE_M, at - k * ASIDE_M] : [at])
+            if (place >= start && place <= end && isFree(place, Math.min(CLEAR_M, place - start, end - place))) return place;
+        return undefined;
+      };
       /** In the middle and then at every step to both sides, the more the closer the map. */
       const spread = (what: string, middle: number, first: number, reachOf: (level: number, room: number) => number) => {
         for (let k = -Math.floor((middle - start) / step); middle + k * step <= end; k++) {
           const level = k ? halvings(Math.abs(k)) : 0;
-          const at = middle + k * step;
+          const at = clear(middle + k * step);
+          if (at === undefined) continue;
           const reach = reachOf(k ? level : Infinity, Math.min(at - start, end - at));
           if (reach >= 1) add(what, at, reach, k ? Math.max(first, DENSEST_ZOOM - level) : first);
         }
@@ -205,5 +251,32 @@ export function deckLabels(bridges: Bridge[], lines: LabelLine[], { toLngLat, ex
         });
     }
   }
+  blockAcross();
   return { type: "FeatureCollection", features };
+
+  /** The names of streets on the ground, where a deck lies across them: that may be too low for the blockers along it. */
+  function blockAcross() {
+    for (const bridge of bridges)
+      for (let i = 1; i < bridge.stations.length; i++) {
+        const [s, e] = [bridge.stations[i - 1], bridge.stations[i]];
+        for (const { a, b, line } of segments.near((s.x + e.x) / 2, (s.y + e.y) / 2)) {
+          if (!line.name) continue;
+          const t = crossing(a, b, [s.x, s.y], [e.x, e.y]);
+          if (t === undefined || (t >= 1 && i < bridge.stations.length - 1)) continue;
+          const [dx, dy] = [e.x - s.x, e.y - s.y];
+          const cos = ((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / (Math.hypot(dx, dy) * Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+          if (Math.abs(cos) > ALONG) continue;
+          const ground = (s.ground + (e.ground - s.ground) * t) * exaggeration;
+          features.push({
+            type: "Feature",
+            properties: {
+              [LABEL_SOURCE]: BLOCKER,
+              [LABEL_HEIGHT]: Math.round(ground * 10) / 10,
+              [LABEL_ZOOM]: Math.min(DENSEST_ZOOM, Math.max(1, Math.ceil(Math.log2(metres(ACROSS_PX, 0) / bridge.width)))),
+            },
+            geometry: { type: "Point", coordinates: lngLat([s.x + dx * t, s.y + dy * t]) },
+          });
+        }
+      }
+  }
 }
