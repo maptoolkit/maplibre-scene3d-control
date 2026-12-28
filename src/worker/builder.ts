@@ -86,11 +86,7 @@ export class Builder {
       }
       this.lines = message.lines === undefined ? undefined : this.allLines.get(message.lines);
       const { built, made } = known.layer.buildFor(this.mirror.map!);
-      if (built) {
-        known.gaveCourses = courses;
-        // The buffer may have room left.
-        if (built.mesh.length * 4 < built.mesh.buffer.byteLength) built.mesh = built.mesh.slice();
-      }
+      if (built) known.gaveCourses = courses;
       const isLate = !built && courses && !known.gaveCourses;
       if (isLate) known.gaveCourses = true;
       const lines = this.lines;
@@ -98,7 +94,7 @@ export class Builder {
       if (lines) lines.given += rows.length;
       this.post(
         { type: "done", id, built, made: built || isLate ? made(courses) : undefined, took: performance.now() - start, lines: lines?.id, rows },
-        built ? [built.mesh.buffer, ...(built.ribbons ? [built.ribbons.buffer] : [])] : [],
+        built ? [built.mesh, ...(built.ribbons ? [built.ribbons.buffer] : [])] : [],
       );
     } catch (error) {
       this.post({ type: "done", id, took: 0, rows: [], error: String((error as Error)?.stack ?? error) });

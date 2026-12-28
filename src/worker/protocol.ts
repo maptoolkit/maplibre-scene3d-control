@@ -97,7 +97,8 @@ export type ToWorker = DataMessage | AddMessage | BuildMessage | { type: "remove
 
 /** What a build gives the map. */
 export interface Built {
-  mesh: Float32Array;
+  /** See `pack`. */
+  mesh: ArrayBuffer;
   ribbons?: Float32Array;
   origin: [number, number];
   flat: boolean;

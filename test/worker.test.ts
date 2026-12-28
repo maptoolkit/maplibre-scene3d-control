@@ -1,6 +1,7 @@
 import { PbfWriter } from "pbf";
 import type { Map as MaplibreMap } from "maplibre-gl";
 import { describe, expect, it, vi } from "vitest";
+import { finish, GROW_UNIT, MeshBuilder, pack, PACKED_BYTES, QUAD, VERTEX_FLOATS } from "../src/mesh";
 import type { RemoteDone } from "../src/MeshLayer";
 import { StyleLines } from "../src/styleLines";
 import { Builder } from "../src/worker/builder";
@@ -166,8 +167,10 @@ describe("the worker's builds", () => {
     const done = answer.mock.calls[0][0]!;
     const { mesh, ribbons, flat } = done.built!;
     expect(flat).toBe(false);
-    expect(mesh.length % 11).toBe(0);
-    const heights = Array.from({ length: mesh.length / 11 }, (_, i) => mesh[i * 11 + 2] + mesh[i * 11 + 3]);
+    expect(mesh.byteLength % (4 * PACKED_BYTES)).toBe(0);
+    const floats = new Float32Array(mesh);
+    const size = PACKED_BYTES / 4;
+    const heights = Array.from({ length: floats.length / size }, (_, i) => floats[i * size + 2] + floats[i * size + 3]);
     // Piers down into the valley, the deck at the height of its ends.
     expect(Math.min(...heights)).toBeLessThan(85);
     expect(Math.max(...heights)).toBeGreaterThan(99);
@@ -240,5 +243,28 @@ describe("the worker's builds", () => {
     expect(next.answer).toHaveBeenCalledOnce();
     expect(next.answer.mock.calls[0][0]!.built).toBeDefined();
     expect(events.onGround).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a packed mesh", () => {
+  it("has the triangles of the one it is made of", () => {
+    const builder = new MeshBuilder(["a", "b"]);
+    builder.quad([0, 0, 5, 1], [1.5, 0, 5, 1], [1.5, 2, 5, 1, 0.5, -1.25, 3], [0, 2, 5, 1], [0, 0, 1], "a");
+    builder.quad([0, 0, 5, 0], [1, 1, 5, 0], [1, 1, 9, 2], [0, 0, 9, 2], [1, -1, 0], "b");
+    const mesh = builder.result();
+    const packed = finish(pack(mesh));
+    const view = new DataView(packed);
+    const found = Array.from({ length: mesh.length / VERTEX_FLOATS }, (_, i) => {
+      const at = (Math.floor(i / 6) * 4 + QUAD[i % 6]) * PACKED_BYTES;
+      return [
+        ...[0, 4, 8, 12].map((o) => view.getFloat32(at + o, true)),
+        ...[16, 17, 18].map((o) => view.getInt8(at + o) / 127),
+        view.getInt8(at + 19),
+        ...[20, 22].map((o) => view.getInt16(at + o, true) / GROW_UNIT),
+        view.getInt8(at + 24),
+      ];
+    }).flat();
+    expect(found).toHaveLength(mesh.length);
+    found.forEach((v, i) => expect(v).toBeCloseTo(mesh[i], 2));
   });
 });

@@ -2,7 +2,7 @@ import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification
 import { areaOf, type Area } from "./area";
 import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
-import { finish, VERTEX_FLOATS, type Steps } from "./mesh";
+import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
 import { buildRibbons, type Look, type Ribbon, type StyleLines } from "./styleLines";
 import type { Built } from "./worker/protocol";
@@ -100,7 +100,8 @@ const vertexShader = (parts: number) => `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec3 a_normal;
 in float a_part;
-in vec3 a_grow; // the way it moves as its line gets wider, which width
+in vec2 a_grow; // the way it moves as its line gets wider, see GROW_UNIT
+in float a_width; // which width
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec4 u_colors[${parts}]; // 1 as the fourth: without light
@@ -118,7 +119,7 @@ void main() {
   directional = mix(1.0 - u_lightintensity, max(1.0 - luminance + u_lightintensity, 1.0), directional);
   v_color = clamp((color + 0.03) * directional * u_lightcolor, mix(vec3(0.0), vec3(0.3), 1.0 - u_lightcolor), vec3(1.0));
   if (part.a > 0.5) v_color = color;
-  vec2 at = a_position.xy + a_grow.xy * u_wider[int(a_grow.z + 0.5)];
+  vec2 at = a_position.xy + a_grow * u_wider[int(a_width + 0.5)] / ${GROW_UNIT}.0;
   gl_Position = u_matrix * vec4(at, a_position.z * u_exaggeration + a_position.w, 1.0);
 }`;
 const FRAGMENT = `#version 300 es
@@ -221,8 +222,11 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private program?: WebGLProgram;
   private vao?: WebGLVertexArrayObject;
   private buffer?: WebGLBuffer;
+  /** How four vertices make the two triangles of a quad, for as many quads as there have been. */
+  private indices?: WebGLBuffer;
+  private indexed = 0;
   private colors = new Float32Array(0);
-  private count = 0;
+  private quads = 0;
   /** Lines as the style draws them, set by the build. */
   protected ribbons: Ribbon[] = [];
   /** Whether they run under the ground: then they show only where something hides them, and shine through it. */
@@ -292,18 +296,21 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.program = program;
     this.ribbonRenderer = new RibbonRenderer(gl, this.id);
     this.buffer = gl.createBuffer()!;
+    this.indices = gl.createBuffer()!;
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    for (const [name, size, offset] of [
-      ["a_position", 4, 0],
-      ["a_normal", 3, 4],
-      ["a_part", 1, 7],
-      ["a_grow", 3, 8],
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indices);
+    for (const [name, size, type, normalized, offset] of [
+      ["a_position", 4, gl.FLOAT, false, 0],
+      ["a_normal", 3, gl.BYTE, true, 16],
+      ["a_part", 1, gl.BYTE, false, 19],
+      ["a_grow", 2, gl.SHORT, false, 20],
+      ["a_width", 1, gl.BYTE, false, 24],
     ] as const) {
       const location = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, size, gl.FLOAT, false, VERTEX_FLOATS * 4, offset * 4);
+      gl.vertexAttribPointer(location, size, type, normalized, PACKED_BYTES, offset);
     }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -337,12 +344,13 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     if (gl) {
       gl.deleteProgram(this.program!);
       gl.deleteBuffer(this.buffer!);
+      gl.deleteBuffer(this.indices!);
       gl.deleteVertexArray(this.vao!);
       this.ribbonRenderer?.remove();
     }
     this.ribbonRenderer = this.lines = undefined;
     this.map = this.gl = undefined;
-    this.count = 0;
+    this.quads = this.indexed = 0;
     this.key = "";
   }
 
@@ -373,7 +381,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       ribbons();
       this.drawBuried?.(args);
     }
-    if (this.count) this.drawMesh(map, gl, program, matrix, exaggeration);
+    if (this.quads) this.drawMesh(map, gl, program, matrix, exaggeration);
     if (!this.buried) ribbons();
   }
 
@@ -394,7 +402,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniform1f(uniform("u_lightintensity"), light.intensity ?? 0.5);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.vao!);
-    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+    gl.drawElements(gl.TRIANGLES, this.quads * QUAD.length, gl.UNSIGNED_INT, 0);
     gl.bindVertexArray(null);
   }
 
@@ -582,7 +590,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.terrain = source;
     this.lines = lines;
     const built = this.build(pieces, ground, scope);
-    const mesh = built instanceof Float32Array ? built : yield* built;
+    const vertices = built instanceof Float32Array ? built : yield* built;
+    yield;
+    const mesh = yield* pack(vertices);
     yield;
     this.settle?.(scope, true);
     yield;
@@ -602,11 +612,24 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
     this.drawn?.();
-    this.count = mesh.length / VERTEX_FLOATS;
+    this.quads = mesh.byteLength / PACKED_BYTES / 4;
+    this.index(gl, this.quads);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     map.triggerRepaint();
+  }
+
+  /** Indices for this many quads: they are the same for all, so the buffer only ever grows. */
+  private index(gl: WebGL2RenderingContext, quads: number) {
+    if (quads <= this.indexed) return;
+    this.indexed = Math.ceil(quads * 1.5);
+    const indices = new Uint32Array(this.indexed * QUAD.length);
+    for (let i = 0, n = 0; n < this.indexed; n++) for (const corner of QUAD) indices[i++] = n * 4 + corner;
+    // It belongs to the vertex array that is bound.
+    gl.bindVertexArray(this.vao!);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
   }
 
   protected query(
