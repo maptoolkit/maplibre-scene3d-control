@@ -144,6 +144,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       ways.filter((way) => way.width > 0),
       (bridge) => spreads.get(bridge),
       this.towers(bridges, scope),
+      this.water(scope),
     );
   }
 

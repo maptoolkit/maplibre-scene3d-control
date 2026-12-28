@@ -275,7 +275,6 @@ function partsOf({ bridge, at, frames, runs }: Deck): Part[] {
       return parts.length ? parts : [girder(from, to)];
     }
     switch (structure) {
-      case undefined:
       case "viaduct": {
         const arched = profile.construction === "viaduct" && !bridge.assumed && height >= ARCH_MIN_HEIGHT && length >= ARCH_MIN_LENGTH;
         return arched ? [on("arches", ARCH_CROWN, Math.max(2, Math.round(length / Math.min(22, Math.max(12, height * 0.7)))))] : [girder(from, to)];
@@ -374,7 +373,13 @@ export function buildMesh(...input: Parameters<typeof meshSteps>): Float32Array 
 }
 
 /** {@link buildMesh} in steps. */
-export function* meshSteps(bridges: Bridge[], roads: Road[] = [], spreadOf: SpreadOf = () => undefined, towersOf = placeTowers(bridges)): Steps<Float32Array> {
+export function* meshSteps(
+  bridges: Bridge[],
+  roads: Road[] = [],
+  spreadOf: SpreadOf = () => undefined,
+  towersOf = placeTowers(bridges),
+  isWater: (p: Point) => boolean = () => false,
+): Steps<Float32Array> {
   const mesh = new Builder(BRIDGE_PARTS);
   const all = bridges.map((bridge): Deck => {
     const spread = spreadOf(bridge);
@@ -475,6 +480,8 @@ export function* meshSteps(bridges: Bridge[], roads: Road[] = [], spreadOf: Spre
       // A junction is the end of several bridges, its pier stands once.
       if (end !== undefined) {
         const { x, y } = f;
+        // Stairs over a canal span it: no pier in the water where a flight meets the deck.
+        if (familyOf(bridge.kind) === "path" && length <= profile.freeSpan && isWater([x, y])) continue;
         if (junctions.near(x, y).some((p) => Math.hypot(p[0] - x, p[1] - y) < 3)) continue;
         junctions.add(x, y, [x, y]);
       }
