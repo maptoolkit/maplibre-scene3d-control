@@ -2,7 +2,7 @@ import { closest, closestWithin, distance, Grid } from "../bridges/network";
 import type { Point } from "../bridges/types";
 import { clipLine } from "../MeshLayer";
 
-/** A point on a deck, its height in two parts as in `RibbonPoint`, and the terrain below it. */
+/** A point on a deck, its height in two parts as in `RibbonPoint`, and the terrain there. */
 export interface DeckPoint {
   x: number;
   y: number;
@@ -11,7 +11,7 @@ export interface DeckPoint {
   ground: number;
 }
 
-/** A deck as it is on the map. */
+/** A deck as it is on the map, or the road in a tunnel. */
 export interface DeckCourse {
   points: DeckPoint[];
   /** Half its width (m). */
@@ -20,6 +20,8 @@ export interface DeckCourse {
   track: boolean;
   /** Whether it goes on beyond the start / the end in a tile that has not loaded. */
   open: [start: boolean, end: boolean];
+  /** Whether it is a tunnel, below the ground. */
+  buried?: boolean;
 }
 
 /** A stretch of a line on a deck. */
@@ -34,6 +36,8 @@ export interface LiftedPoint {
 
 export interface Placed {
   lifted: LiftedPoint[][];
+  /** ... and what goes through tunnels. */
+  buried: LiftedPoint[][];
   /** What stays on the ground: a number is that point of the line, the others are where it was cut. */
   rest: (number | Point)[][];
 }
@@ -61,6 +65,8 @@ const JUMP_PER_M = 0.5;
 const HANGS_M = 3;
 /** To leap up there, or to a deck above, counts as much as being this far (m) off at one point; to start or end there half. */
 const LEAP = 50;
+/** Into a tunnel and out of it there is no way but its ends. */
+const NEVER = 1e6;
 /** This far (m) from an end in a tile that has not loaded, the way there may still come. */
 const OPEN_M = 30;
 /** The middle of a line stays this far (m) from the edge of the deck, over this distance (m) from where it gets onto it. */
@@ -156,7 +162,7 @@ class Ways {
   }
 }
 
-/** Finds the decks that lines run along. All in metres around the same point. */
+/** Finds the decks and tunnels that lines run along. All in metres around the same point. */
 export class OnDecks {
   private readonly segments = new Grid<Segment>(CELL_M);
   /** Around all decks, with the reach. */
@@ -216,8 +222,10 @@ export class OnDecks {
   private heightOf({ base, offset }: DeckPoint) {
     return base * this.exaggeration + offset;
   }
-  private gapOf(spot: DeckPoint) {
-    return this.heightOf(spot) - spot.ground * this.exaggeration;
+  /** How far a deck is above the ground, or a tunnel below it. */
+  private gapOf(spot: Spot) {
+    const gap = this.heightOf(spot) - spot.ground * this.exaggeration;
+    return spot.deck.buried ? -gap : gap;
   }
 
   /** The decks at a point of a line that runs in this direction: of each height the nearest one. */
@@ -280,11 +288,12 @@ export class OnDecks {
 
   /** What it takes to get between a deck and the ground; undefined is the ground. */
   private leap(spot: Spot | undefined): number {
-    return !spot || spot.open || this.gapOf(spot) <= HANGS_M ? 0 : LEAP;
+    if (!spot || spot.open || this.gapOf(spot) <= HANGS_M) return 0;
+    return spot.deck.buried ? NEVER : LEAP;
   }
   /** What it takes to get from one place to the next. */
   private step(a: Sample, b: Sample, from: Spot | undefined, to: Spot | undefined): number {
-    if (from && to) return this.isLevel(a, b, from, to) ? 0 : LEAP;
+    if (from && to) return this.isLevel(a, b, from, to) ? 0 : from.deck.buried || to.deck.buried ? NEVER : LEAP;
     return this.leap(from ?? to);
   }
 
@@ -308,7 +317,7 @@ export class OnDecks {
       const way = spots.length ? this.nearestWay(sample.p, directions[i]) : 0;
       last = [...spots, undefined].map((spot): Place => {
         let own = spot ? spot.cost - (this.gapOf(spot) <= HANGS_M ? TIE_M : 0) : way;
-        if (!i || i === samples.length - 1) own += this.leap(spot) / 2;
+        if (!i || i === samples.length - 1) own += Math.min(this.leap(spot), LEAP) / 2;
         let best: Place | undefined;
         for (const before of last) {
           const cost = before.cost + this.step(samples[i - 1], sample, before.spot, spot) + own;
@@ -328,13 +337,14 @@ export class OnDecks {
       if (!sample.spot) return;
       const run = runs[runs.length - 1];
       const before = samples[i - 1];
-      if (run?.[1] === i - 1 && this.isLevel(before, sample, before.spot!, sample.spot)) run[1] = i;
+      const goesOn = run?.[1] === i - 1 && !before.spot!.deck.buried === !sample.spot.deck.buried;
+      if (goesOn && this.isLevel(before, sample, before.spot!, sample.spot)) run[1] = i;
       else runs.push([i, i]);
     });
     return runs.filter(([from, to]) => samples[to].at - samples[from].at >= CROSSING_M);
   }
 
-  /** What of a line lies on the decks; undefined if nothing does. */
+  /** What of a line lies on the decks and in the tunnels; undefined if nothing does. */
   place(line: Point[]): Placed | undefined {
     if (line.length < 2) return undefined;
     const samples = this.samplesOf(line);
@@ -342,7 +352,7 @@ export class OnDecks {
     return this.split(samples, this.runs(samples));
   }
 
-  /** The stretches of a run that are above the ground. */
+  /** The stretches of a run that are above the ground, or in a tunnel below it. */
   private above(run: Sample[]): Sample[][] {
     const out: Sample[][] = [];
     let stretch: Sample[] | undefined;
@@ -377,15 +387,18 @@ export class OnDecks {
   }
 
   private split(samples: Sample[], runs: [number, number][]): Placed | undefined {
-    const lifted = runs.flatMap(([from, to]) => this.above(samples.slice(from, to + 1)).map((stretch) => this.onDeck(stretch)));
-    if (!lifted.length) return undefined;
+    const stretches = runs.flatMap(([from, to]) => this.above(samples.slice(from, to + 1)));
+    if (!stretches.length) return undefined;
+    const isBuried = stretches.map(([{ spot }]) => !!spot!.deck.buried);
+    const moved = stretches.map((stretch) => this.onDeck(stretch));
     const own = samples.filter(({ index }) => index !== undefined);
     const end = own[own.length - 1];
-    const rest = [...lifted, undefined].flatMap((next, i): Placed["rest"] => {
-      const before = lifted[i - 1]?.[lifted[i - 1].length - 1];
+    const rest = [...moved, undefined].flatMap((next, i): Placed["rest"] => {
+      const before = moved[i - 1]?.[moved[i - 1].length - 1];
       const after = next?.[0];
       const [from, to] = [before?.at ?? 0, after?.at ?? end.at];
-      if (to - from <= (before && after ? STEP_M : SCRAP_M)) return [];
+      // From a bridge into a tunnel the line is on the ground for a moment.
+      if (to - from <= (before && after && isBuried[i - 1] === isBuried[i] ? STEP_M : SCRAP_M)) return [];
       return [
         [
           before ? [before.x, before.y] : 0,
@@ -394,6 +407,6 @@ export class OnDecks {
         ],
       ];
     });
-    return { lifted, rest };
+    return { lifted: moved.filter((_, i) => !isBuried[i]), buried: moved.filter((_, i) => isBuried[i]), rest };
   }
 }

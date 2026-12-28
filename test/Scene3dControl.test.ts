@@ -799,6 +799,15 @@ describe("Scene3dControl", () => {
       expect(map.ids()).toContain("route");
     });
 
+    it("lets the layer of the tunnels draw what the app marks in there", () => {
+      const { map } = setup({ ...SCENE_WITH_BRIDGES, tunnels_3d: { types: ["motorway"] } } as never);
+      const drawBuried = () => (map.getLayer("scene3d-tunnels_3d") as unknown as { drawBuried?: () => void }).drawBuried;
+      expect(drawBuried()).toBeUndefined();
+      map.addLayer({ id: "route", type: "line", source: "route", metadata: { [ON_BRIDGES_METADATA_KEY]: true } }, "road_label");
+      expect(drawBuried()).toBeTypeOf("function");
+      expect(map.ids().indexOf("scene3d-app_lines")).toBeGreaterThan(map.ids().indexOf("scene3d-tunnels_3d"));
+    });
+
     it("adds the bridges below the labels", () => {
       const { map } = setup();
       const ids = map.ids();

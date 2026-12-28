@@ -15,10 +15,10 @@ import { DENSEST_ZOOM, LABEL_HEIGHT, LABEL_ZOOM, metresOf } from "../bridges/lab
 import type { Point } from "../bridges/types";
 import { onceDrawn } from "../groundLines";
 import { linesOf, matrixAround } from "../MeshLayer";
-import { RibbonRenderer } from "../RibbonRenderer";
+import { RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
 import { buildRibbons, idInTile, sidesOf, StyleLines, type Ribbon } from "../styleLines";
 import { symbolsOn } from "./symbols";
-import { boxOf, OnDecks, type Box, type DeckCourse, type Placed } from "./onDecks";
+import { boxOf, OnDecks, type Box, type DeckCourse, type LiftedPoint, type Placed } from "./onDecks";
 
 /** Key in the `metadata` of a layer of the app that marks its lines to go over the bridges. */
 export const ON_BRIDGES_METADATA_KEY = "maptoolkit:on-bridges";
@@ -119,7 +119,7 @@ interface AppSource {
 export interface AppLinesOptions {
   /** Prefix of the ids the control adds. */
   prefix: string;
-  /** The decks that are on the map now, in mercator. */
+  /** The decks and tunnels that are on the map now, in mercator. */
   decks: () => DeckCourse[];
   /** The ways on the ground, in degrees. */
   ways: () => number[][][];
@@ -132,7 +132,8 @@ export interface AppLinesOptions {
 /**
  * Lines of the app, such as a route, on the decks of the bridges. The app marks their layers; this draws what runs along
  * a deck on top of it, as the layer draws it, and leaves the rest to a copy of the layer on a source of its own. The
- * app's layer turns invisible, its source stays as it is.
+ * app's layer turns invisible, its source stays as it is. What goes through a tunnel shines through the ground as the
+ * style's lines do there; the layer of the tunnels has to call for it, see {@link AppLines.drawBuried}.
  */
 export class AppLines implements CustomLayerInterface {
   readonly type = "custom" as const;
@@ -140,6 +141,7 @@ export class AppLines implements CustomLayerInterface {
   readonly id: string;
   private map?: MaplibreMap;
   private renderer?: RibbonRenderer;
+  private buriedRenderer?: RibbonRenderer;
   private origin = new MercatorCoordinate(0, 0);
   private readonly sources = new Map<string, AppSource>();
   /** The marked layers as the app has them, in the order of the map, and as JSON. */
@@ -157,6 +159,7 @@ export class AppLines implements CustomLayerInterface {
   onAdd(map: MaplibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext) {
     this.map = map;
     this.renderer = new RibbonRenderer(gl as WebGL2RenderingContext, this.id);
+    this.buriedRenderer = new RibbonRenderer(gl as WebGL2RenderingContext, this.id);
     map.on("sourcedata", this.onSourceData);
     this.sync();
   }
@@ -166,21 +169,30 @@ export class AppLines implements CustomLayerInterface {
     clearTimeout(this.settling);
     for (const source of this.sources.values()) source.stopWaiting?.();
     this.renderer?.remove();
-    this.map = this.renderer = undefined;
+    this.buriedRenderer?.remove();
+    this.map = this.renderer = this.buriedRenderer = undefined;
   }
 
   render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
+    this.draw(this.renderer, args, { buried: false, through: PARAPET_M });
+  }
+
+  /** What is in the tunnels, to draw before all that stands on the ground: it would shine through that as well. */
+  drawBuried(args: CustomRenderMethodInput) {
+    this.draw(this.buriedRenderer, args, { buried: true });
+  }
+
+  private draw(renderer: RibbonRenderer | undefined, args: CustomRenderMethodInput, how: Pick<RibbonDraw, "buried" | "through">) {
     const { map } = this;
     if (!map) return;
-    this.renderer?.draw({
+    renderer?.draw({
       matrix: matrixAround(this.origin, args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>),
       exaggeration: map.getTerrain()?.exaggeration ?? 1,
       zoom: map.getZoom(),
       latitude: this.origin.toLngLat().lat,
       globalState: map.getGlobalState?.() ?? {},
       opacity: 1,
-      buried: false,
-      through: PARAPET_M,
+      ...how,
     });
   }
 
@@ -335,6 +347,7 @@ export class AppLines implements CustomLayerInterface {
     const frame = (this.frame ??= this.frameOf(map));
     const tileZoom = Math.floor(map.getZoom());
     const ribbons: Ribbon[] = [];
+    const buried: Ribbon[] = [];
     const raised: Feature[] = [];
     const exaggeration = map.getTerrain()?.exaggeration ?? 1;
     const { lat } = map.getCenter();
@@ -358,9 +371,15 @@ export class AppLines implements CustomLayerInterface {
         const look = { properties: { ...feature.properties, [FROM]: id }, tileZoom, id: featureId };
         const coordinates = placed.flatMap((parts, k) => {
           if (!parts) return [lines[k]];
-          for (const points of parts.lifted) {
+          const draw = (to: Ribbon[], points: LiftedPoint[]) => {
             const sides = sidesOf(points);
-            ribbons.push({ points: points.map((p, j) => ({ ...p, side: sides[j] })), looks: points.slice(1).map(() => look) });
+            to.push({ points: points.map((p, j) => ({ ...p, side: sides[j] })), looks: points.slice(1).map(() => look) });
+            cuts.push([i, k, Math.round(points[0].at), Math.round(points[points.length - 1].at)]);
+          };
+          // The style has no arrows in the tunnels either: the map hides symbols behind the terrain.
+          for (const points of parts.buried) draw(buried, points);
+          for (const points of parts.lifted) {
+            draw(ribbons, points);
             for (const { layer, step, long } of symbols)
               for (const { points: line, height, zoom } of symbolsOn(points, step, exaggeration, long))
                 raised.push({
@@ -368,7 +387,6 @@ export class AppLines implements CustomLayerInterface {
                   properties: { ...feature.properties, [FOR]: layer, [ID]: featureId, [LABEL_HEIGHT]: height, [LABEL_ZOOM]: zoom },
                   geometry: { type: "LineString", coordinates: line.map(frame.toLngLat) },
                 });
-            cuts.push([i, k, Math.round(points[0].at), Math.round(points[points.length - 1].at)]);
           }
           return parts.rest.map((part) => part.map((p) => (typeof p === "number" ? lines[k][p] : frame.toLngLat(p))));
         });
@@ -392,6 +410,7 @@ export class AppLines implements CustomLayerInterface {
     );
     this.origin = frame.origin;
     this.renderer?.set(buildRibbons(ribbons, lines), lines);
+    this.buriedRenderer?.set(buildRibbons(buried, lines), lines);
     map.triggerRepaint();
   }
 

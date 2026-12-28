@@ -214,7 +214,7 @@ Both only add to the tiles. A map without this control, and this control with ti
 
 ### Lines of the app on bridges
 
-A route or a recorded track that the app adds itself follows the terrain, down into the valley and up again, while the road it is on goes over a bridge. Mark its layers, and the control draws what runs along a bridge on the deck, above the road:
+A route or a recorded track that the app adds itself follows the terrain, down into the valley and up again, while the road it is on goes over a bridge or through a tunnel. Mark its layers, and the control draws what runs along a bridge on the deck, above the road, and what goes through a tunnel at the height of the road in there:
 
 ```ts
 import { ON_BRIDGES_METADATA_KEY } from "@maptoolkit/maplibre-scene3d-control"; // "maptoolkit:on-bridges"
@@ -227,8 +227,8 @@ The app does nothing else: it changes the data and the style of its layer as bef
 
 - **Which layers**: `line` layers on a GeoJSON source, without `line-pattern` and `line-gradient` and with an expression filter; others stay on the ground. A `symbol` layer along the line, such as arrows, can be marked as well: its symbols go onto the bridges too, at the distance they have on the ground, but counted anew on each bridge. That takes MapLibre GL JS 6.6; with an older one there are none on the bridges.
 - **Which bridge**: the one the line runs along, up to 10 m beside its edge, so a recorded track may wobble; it is moved onto the deck. A line that crosses below a bridge, or follows a street under an elevated road, stays on the ground. It does not leap between decks above each other, but stays on the one it has come up on.
-- **How it is drawn**: with the colour, width and dashes of its layer, as the style's lines are, but the parapet in front does not hide it. The rest of the line is a copy on a source of the control, `<layer id>:bridges_3d` right above the layer (and `<layer id>:bridges_3d:raised` for symbols on the decks), which itself turns invisible (`line-opacity`) while a part of it is on a bridge. `queryRenderedFeatures` still finds it, along its course on the ground. Feature states do not reach the copy.
-- Tunnels do not change: there the line stays on the terrain above.
+- **How it is drawn**: with the colour, width and dashes of its layer, as the style's lines are, but the parapet in front does not hide it. The rest of the line is a copy on a source of the control, `<layer id>:bridges_3d` right above the layer (and `<layer id>:bridges_3d:raised` for symbols on the decks), which itself turns invisible (`line-opacity`) while a part of it is on a bridge or in a tunnel. `queryRenderedFeatures` still finds it, along its course on the ground. Feature states do not reach the copy.
+- **Tunnels**: with terrain on, a line that goes in at one end of a [tunnel](#tunnels-tunnels_3d) and comes out at the other runs through it, at the height of the road, and shines through the ground as the style's lines do there. It has no arrows in there, like the road. A line that crosses above or runs along up there stays on the ground, and so does a recorded track that goes straight on where it had no reception while the tunnel bends away. Metro, light rail and tram tunnels take no lines: they run under streets.
 
 ### Tunnels (`tunnels_3d`)
 
@@ -251,6 +251,7 @@ tunnels_3d: {
 - **Portals** stand only where a road or track on the ground continues and the ground covers the tunnel within 40 m. An underpass or a metro line under a flat city has none.
 - **Lines**: every `line` layer of the style on the same source layer that draws the tunnel, with its colour, width, gap, blur, offset and dashes at every zoom. `line-pattern` and `line-gradient` are not drawn.
 - On the ground, the style's lines and arrows leave out these tunnels while the map has terrain; names and shields stay on the ground above.
+- **Lines of the app**, such as a route, go through the tunnels too once it marks them: see [Lines of the app on bridges](#lines-of-the-app-on-bridges).
 
 ### Aerial lifts (`lifts_3d`)
 

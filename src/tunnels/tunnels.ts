@@ -27,7 +27,10 @@ export type Portal = (TunnelStation & { roof: number })[];
 export interface Tunnel {
   kind: TunnelKind;
   ramp: boolean;
-  stations: TunnelStation[];
+  /** With the height of the terrain above. */
+  stations: (TunnelStation & { ground: number })[];
+  /** Whether it goes on beyond the start / the end in a tile that has not loaded. */
+  open: [start: boolean, end: boolean];
   portals: Portal[];
   /** The ways in front of its ends, up the slope it goes into, from their round caps on. */
   mouths: Point[][];
@@ -140,12 +143,13 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
   const shapes = lines.map((line) => {
     const stations = stationsAlong(line);
     const { at: length } = stations[stations.length - 1];
-    const most = stations.map((s) => {
+    const above = stations.map((s) => ground(s.x, s.y) ?? 1e4);
+    const most = stations.map((s, i) => {
       const depth = DEPTH_M * Math.max(1, -s.layer);
       const away = Math.min(...line.nodes.map((n, end) => (nodes[n].lines.size === 1 && !nodes[n].open ? (end ? length - s.at : s.at) : Infinity)));
-      return (ground(s.x, s.y) ?? 1e4) - Math.min(depth, away * DESCENT);
+      return above[i] - Math.min(depth, away * DESCENT);
     });
-    return { line, stations, length, most };
+    return { line, stations, length, above, most };
   });
   const ceiling = nodes.map(() => 1e4);
   for (const { line, most } of shapes) line.nodes.forEach((n, end) => (ceiling[n] = Math.min(ceiling[n], most[end ? most.length - 1 : 0])));
@@ -180,14 +184,14 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       }
   });
 
-  return shapes.map(({ line, stations, most }): Tunnel => {
+  return shapes.map(({ line, stations, above, most }): Tunnel => {
     const last = stations.length - 1;
     const [start, end] = line.nodes.map((n) => heights[n]);
     const base = tightOver(
       stations.map((s) => s.at),
       most.map((h, i) => -(i === 0 ? start : i === last ? end : h)),
     );
-    const along = stations.map(({ x, y, at }, i) => ({ x, y, at, base: -base[i] }));
+    const along = stations.map(({ x, y, at }, i) => ({ x, y, at, base: -base[i], ground: above[i] }));
     const portals = ([0, 1] as const).flatMap((k) => {
       if (!isPortal[line.nodes[k]]) return [];
       const portal = portalOf(
@@ -204,6 +208,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
       stations: along,
       portals,
       mouths: line.nodes.flatMap((n) => (mouths.has(n) ? [mouths.get(n)!] : [])),
+      open: [nodes[line.nodes[0]].open, nodes[line.nodes[1]].open],
       settled: line.nodes.every((n) => settled[n]),
     };
   });

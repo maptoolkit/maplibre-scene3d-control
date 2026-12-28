@@ -6,7 +6,10 @@ import { RoadLayer, type Takeover } from "../RoadLayer";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
 import { buildTunnels } from "./tunnels";
-import { TUNNEL_COLORS, tunnelFilter, type TunnelKind, type TunnelPart, type TunnelPiece } from "./types";
+import { TUNNEL_COLORS, tunnelFilter, widthOf, type TunnelKind, type TunnelPart, type TunnelPiece } from "./types";
+
+/** City railways run under the streets: a walk along one would end up down there, and hardly any line of an app does. */
+const UNDER_STREETS: readonly TunnelKind[] = ["light_rail", "tram"];
 
 export interface TunnelLayerOptions extends TileOptions {
   id: string;
@@ -62,6 +65,18 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       const sides = sidesOf(stations);
       return { points: stations.map((s, i) => ({ ...s, side: sides[i], offset: 0 })), looks: looks(kind, stations) };
     });
+    this.courses = tunnels
+      .filter(({ kind }) => !UNDER_STREETS.includes(kind))
+      .map(({ kind, ramp, stations, open }) => ({
+        points: stations.map(({ x, y, base, ground }) => {
+          const at = scope.toMercator([x, y]);
+          return { x: at[0], y: at[1], base, offset: 0, ground };
+        }),
+        half: widthOf({ kind, ramp }) / 2,
+        track: kind === "railway",
+        open,
+        buried: true,
+      }));
     yield;
     return buildTunnelMesh(this.options.models === false ? [] : tunnels);
   }

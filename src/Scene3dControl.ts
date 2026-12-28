@@ -961,17 +961,19 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.addAppLines();
   }
 
-  /** The app's lines on the decks, once it has marked any. After all that draws decks: their surface would cover them. */
+  /** The app's lines on the decks and in the tunnels, once it has marked any. After all that draws decks: their surface would cover them. */
   private addAppLines() {
     const map = this.map!;
     if (!hasAppLines(map)) return;
-    const layers = this.terrainLayers.flatMap(({ layer }) => (layer instanceof BridgeLayer || layer instanceof LandmarkLayer ? [layer] : []));
+    const tunnels = this.terrainLayers.flatMap(({ layer }) => (layer instanceof TunnelLayer ? [layer] : []));
+    const layers = [...this.terrainLayers.flatMap(({ layer }) => (layer instanceof BridgeLayer || layer instanceof LandmarkLayer ? [layer] : [])), ...tunnels];
     if (!layers.length) return;
     const decks = () => layers.flatMap((layer) => layer.decks());
     const ways = () => layers[0].groundLines();
     if (this.appLines) this.removeAppLines();
     const lines = (this.appLines = new AppLines({ prefix: this.options.idPrefix, decks, ways, symbols: hasSymbolHeight(), isLegacyFilter }));
     for (const layer of layers) layer.onDecks = () => lines.renew();
+    for (const layer of tunnels) layer.drawBuried = (args) => lines.drawBuried(args);
     const order = map.getLayersOrder();
     map.addLayer(lines, order[Math.max(...layers.map(({ id }) => order.indexOf(id))) + 1]);
   }

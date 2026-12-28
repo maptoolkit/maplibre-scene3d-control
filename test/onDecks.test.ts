@@ -118,6 +118,81 @@ describe("OnDecks", () => {
     expect(highest(place([decks[1]], along(4)))).toBeCloseTo(7);
   });
 
+  describe("tunnels", () => {
+    /** Through a mountain between two valleys at 0 m; the road is level, but 7 m down in the middle. */
+    const tunnel = (from: number, to: number, y = 0, options?: Partial<DeckCourse>): DeckCourse => ({
+      points: Array.from({ length: 21 }, (_, i) => {
+        const x = from + ((to - from) * i) / 20;
+        return { x, y, base: 0, offset: 0, ground: Math.min(x - from, to - x) * 0.5 };
+      }),
+      half: 5,
+      track: false,
+      open: [false, false],
+      buried: true,
+      ...options,
+    });
+    const roads = [along(0, -300, 0), along(0, 1000, 1300)];
+
+    it("take the route that goes in at one end and comes out at the other", () => {
+      const placed = place([tunnel(0, 1000)], along(0, -200, 1200), roads)!;
+      expect(placed.lifted).toEqual([]);
+      expect(placed.buried).toHaveLength(1);
+      const [points] = placed.buried;
+      expect(points[0].x).toBeLessThan(4);
+      expect(points[points.length - 1].x).toBeGreaterThan(996);
+      expect(placed.rest).toEqual([
+        [0, [points[0].x, 0]],
+        [[points[points.length - 1].x, 0], 1],
+      ]);
+    });
+
+    it("leave a path that crosses above, or runs along up there", () => {
+      const crossing: Point[] = [
+        [500, -200],
+        [500, 200],
+      ];
+      expect(place([tunnel(0, 1000)], crossing, [crossing])).toBeUndefined();
+      expect(place([tunnel(0, 1000)], along(3, 200, 800), [along(3, 200, 800)])).toBeUndefined();
+      // Nor does it fall in where the map has no path.
+      const over: Point[] = [
+        [300, -100],
+        [300, 2],
+        [700, 2],
+        [700, 100],
+      ];
+      expect(place([tunnel(0, 1000)], over)).toBeUndefined();
+    });
+
+    it("do not let a recorded track surface halfway", () => {
+      // Straight from one portal to the other, while the tunnel bends.
+      const bent = tunnel(0, 1000);
+      for (const p of bent.points) p.y = 60 * Math.sin((p.x / 1000) * Math.PI);
+      expect(place([bent], along(0, -200, 1200), roads)).toBeUndefined();
+      const beside = place([tunnel(0, 1000)], along(7, -200, 1200), roads)!;
+      expect(beside.buried).toHaveLength(1);
+      for (const { at, y } of beside.buried[0]) if (at > 220 && at < 1180) expect(y).toBeCloseTo(4.4);
+    });
+
+    it("take a route that starts inside, or comes in where a tile has not loaded", () => {
+      expect(place([tunnel(0, 1000)], along(0, 500, 1200), roads)!.buried).toHaveLength(1);
+      const cut = tunnel(0, 1000, 0, { open: [false, true] });
+      cut.points = cut.points.slice(0, 11);
+      expect(place([cut], along(0, -200, 1200), roads)!.buried).toHaveLength(1);
+    });
+
+    it("follow a bridge", () => {
+      const placed = place([bridge(-300, 0, 0, 20), tunnel(0, 1000)], along(0, -500, 1200), [along(0, -500, -300), along(0, 1000, 1300)])!;
+      expect(placed.lifted).toHaveLength(1);
+      expect(placed.buried).toHaveLength(1);
+      const [bridgeEnd, tunnelStart] = [placed.lifted[0][placed.lifted[0].length - 1], placed.buried[0][0]];
+      expect(tunnelStart.at).toBeGreaterThanOrEqual(bridgeEnd.at);
+      expect(placed.rest).toContainEqual([
+        [bridgeEnd.x, bridgeEnd.y],
+        [tunnelStart.x, tunnelStart.y],
+      ]);
+    });
+  });
+
   it("measures the height above the terrain as the map exaggerates it", () => {
     const low: DeckCourse = { ...deck([]), points: [0, 200].map((x) => ({ x, y: 0, base: 100, offset: 0.2, ground: 99.95 })) };
     const at = (exaggeration: number) => new OnDecks([low], () => [], exaggeration).place(along(0));

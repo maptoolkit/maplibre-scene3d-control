@@ -176,7 +176,7 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
   }
 
   /** The decks of the build under way, and those that are drawn. */
-  private courses: DeckCourse[] = [];
+  protected courses: DeckCourse[] = [];
   private drawnCourses: DeckCourse[] = [];
 
   /** Note the decks of a build for the lines of the app; `points` is what the style's lines on each of them follow. */

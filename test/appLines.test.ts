@@ -269,6 +269,21 @@ describe("AppLines", () => {
     });
   });
 
+  it("draws what goes through a tunnel apart from what is on a deck", async () => {
+    const under: DeckCourse = { ...DECK, points: DECK.points.map((p) => ({ ...p, offset: 0, ground: p.offset * 3 })), buried: true };
+    const { map, lines, sources, start } = setup({ decks: [under], symbols: true });
+    const set = await start();
+    const { buriedRenderer } = lines as unknown as { buriedRenderer: { count: number; draw: (how: object) => void } };
+    expect(drawnBy(set)[0]).toHaveLength(0);
+    expect(buriedRenderer.count).toBeGreaterThan(0);
+    expect((sources.get(COPY)!.data as Collection).features[0].geometry.coordinates).toHaveLength(2);
+    expect(sources.has("scene3d-app_symbols")).toBe(false);
+    const draw = vi.spyOn(buriedRenderer, "draw").mockImplementation(() => {});
+    Object.assign(map, { getGlobalState: () => ({}) });
+    lines.drawBuried({ defaultProjectionData: { mainMatrix: new Float32Array(16) } } as never);
+    expect(draw).toHaveBeenCalledWith(expect.objectContaining({ buried: true }));
+  });
+
   it("leaves out what the source filters", async () => {
     const { map, sources, settle, fire, start } = setup({ options: { filter: ["==", ["get", "name"], "x"] } });
     const set = await start();

@@ -199,6 +199,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** Whether they run under the ground: then they show only where something hides them, and shine through it. */
   protected readonly buried: boolean = false;
   protected readonly ribbonOpacity: number = 1;
+  /** Draws other lines under the ground, right after those of the layer. */
+  drawBuried?: (args: CustomRenderMethodInput) => void;
   private ribbonRenderer?: RibbonRenderer;
   private lines?: StyleLines;
   private key = "";
@@ -336,7 +338,10 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
         buried: this.buried,
       });
     // Under the ground before the rest, so that they do not shine through what stands in the open.
-    if (this.buried) ribbons();
+    if (this.buried) {
+      ribbons();
+      this.drawBuried?.(args);
+    }
     if (this.count) this.drawMesh(map, gl, program, matrix, exaggeration);
     if (!this.buried) ribbons();
   }
