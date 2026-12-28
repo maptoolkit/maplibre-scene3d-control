@@ -20,6 +20,8 @@ const MAX_ZOOM = 24;
 
 /** Whether the ground's line of a feature is replaced by what {@link GroundLines} draws of it. */
 const STATE = "scene3d_cut";
+/** Counts how often our own lines have changed, see {@link GroundLines.redraw}. */
+const DRAWN = "scene3d_drawn";
 
 /** The features whose lines a deck takes over in part, and what the ground keeps of them. */
 export interface GroundCut {
@@ -214,9 +216,15 @@ export class GroundLines {
     const ids = new Set(wanted.ids);
     for (const id of this.hidden) if (!ids.has(id)) this.hide(id, false);
     this.waiting?.();
+    let overscaled = false;
     const onData = (e: MapSourceDataEvent) => {
-      if (e.sourceId !== this.id || !map.getSource(this.id) || !map.isSourceLoaded(this.id)) return;
+      // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
+      if (e.sourceId !== this.id || e.sourceDataType === "metadata" || !map.getSource(this.id)) return;
+      const tile = (e.tile as { tileID?: { overscaledZ: number; canonical: { z: number } } } | undefined)?.tileID;
+      overscaled ||= !!tile && tile.overscaledZ > tile.canonical.z;
+      if (!map.isSourceLoaded(this.id)) return;
       this.waiting?.();
+      if (overscaled) this.redraw();
       for (const id of ids) if (!this.hidden.has(id)) this.hide(id, true);
     };
     this.waiting = () => {
@@ -225,6 +233,17 @@ export class GroundLines {
     };
     (map.getSource(this.id) as GeoJSONSource).setData({ type: "FeatureCollection", features: wanted.features } as never);
     map.on("sourcedata", onData);
+  }
+
+  private drawn = 0;
+  /**
+   * With terrain, MapLibre keeps what lies on the ground as textures. When a tile of a source gets new data it drops those
+   * the tile lies on, but misses them for tiles beyond the source's maxzoom (`TerrainTileManager.releaseRTT` compares
+   * their overscaled zooms): the old lines would stay, or none, until something else changes. A feature state, of a
+   * feature that does not exist, makes it draw them anew.
+   */
+  private redraw() {
+    this.map.setFeatureState({ source: this.id, id: 0 }, { [DRAWN]: ++this.drawn });
   }
 
   private hide(id: number | string, hidden: boolean) {
