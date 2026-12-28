@@ -32,6 +32,9 @@ const HIDDEN = ["literal", 0];
 const isHidden = (value: unknown) => JSON.stringify(value) === JSON.stringify(HIDDEN);
 const OPACITIES: Record<string, string[]> = { line: ["line-opacity"], symbol: ["icon-opacity", "text-opacity"] };
 
+/** On a narrow bridge the parapet in front would hide most of a line: it shows through what is so near (m). */
+const PARAPET_M = 3;
+
 /** The property that tells the lines of several sources apart. */
 const FROM = "scene3d_from";
 
@@ -140,6 +143,7 @@ export class AppLines implements CustomLayerInterface {
       globalState: map.getGlobalState?.() ?? {},
       opacity: 1,
       buried: false,
+      through: PARAPET_M,
     });
   }
 
