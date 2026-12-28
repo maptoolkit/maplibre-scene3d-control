@@ -3,7 +3,7 @@ import type { Point, Road } from "../src/bridges/types";
 import { VERTEX_FLOATS } from "../src/mesh";
 import { buildTunnelMesh } from "../src/tunnels/mesh";
 import { buildTunnels } from "../src/tunnels/tunnels";
-import type { TunnelPiece } from "../src/tunnels/types";
+import { TUNNEL_KINDS, tunnelKindOf, type TunnelPiece } from "../src/tunnels/types";
 
 const piece = (points: Point[], extra: Partial<TunnelPiece> = {}): TunnelPiece => ({
   points,
@@ -107,6 +107,106 @@ describe("buildTunnels", () => {
     );
     expect(stations[0].x).toBeCloseTo(-8);
     expect(stations[0].base).toBeCloseTo(500);
+  });
+});
+
+describe("tunnels of paths and service roads", () => {
+  const kinds = ["path", "steps", "service"] as const;
+  const ways: Road[] = [
+    { points: [ROADS[0].points[0], [0, 0]], width: 0, family: "path" },
+    { points: [[1000, 0], ROADS[1].points[1]], width: 6, family: "road" },
+  ];
+  const line = (...points: Point[]) => piece(points, { kind: "path" });
+
+  it.each(kinds)("a %s runs through a mountain like a road", (kind) => {
+    const pieces = [
+      piece(
+        [
+          [0, 0],
+          [1000, 0],
+        ],
+        { kind },
+      ),
+    ];
+    const [tunnel] = buildTunnels(pieces, mountain, undefined, ways);
+    for (const s of tunnel.stations) expect(s.base).toBeCloseTo(500 + 0.02 * s.x, 0);
+    expect(tunnel.portals).toHaveLength(2);
+  });
+
+  it.each(kinds)("a %s stays on the ground where nothing rises above it", (kind) => {
+    const under = (ground: (x: number) => number) =>
+      buildTunnels(
+        [
+          piece(
+            [
+              [0, 0],
+              [40, 0],
+            ],
+            { kind },
+          ),
+        ],
+        ground,
+      );
+    expect(under(() => 100)).toHaveLength(0);
+    // A street that goes down, and a hump in the terrain.
+    expect(under((x) => 100 - x * 0.3)).toHaveLength(0);
+    expect(under((x) => 100 + (x > 10 && x < 30 ? 2 : 0))).toHaveLength(0);
+    // The bank of a railway.
+    expect(under((x) => 100 + (x > 10 && x < 30 ? 5 : 0))).toHaveLength(1);
+  });
+
+  it("leaves a network on the ground that is below a bank only here and there", () => {
+    const network = [line([0, 0], [300, 0]), line([300, 0], [600, 0]), line([300, 0], [700, 200])];
+    expect(buildTunnels(network, (x) => (x > 100 && x < 130 ? 105 : 100))).toHaveLength(0);
+    expect(buildTunnels(network, (x) => (x > 100 && x < 500 ? 105 : 100))).toHaveLength(3);
+  });
+
+  it("does not take a road's tunnel along that stays where it is", () => {
+    const [road, ...others] = buildTunnels(
+      [
+        piece([
+          [0, 0],
+          [100, 0],
+        ]),
+        piece(
+          [
+            [100, 0],
+            [140, 0],
+          ],
+          { kind: "service" },
+        ),
+      ],
+      () => 100,
+    );
+    expect(road.kind).toBe("motorway");
+    expect(others).toHaveLength(0);
+  });
+
+  it("ends level at another tunnel, not on the mountain above", () => {
+    const main: Point[] = [
+      [500, -500],
+      [500, 500],
+    ];
+    const gallery = line([0, 0], [500, 0]);
+    const [{ stations, portals }] = buildTunnels([gallery], mountain, undefined, ways, () => [gallery.points, main]);
+    expect(stations[stations.length - 1].base).toBeCloseTo(500);
+    expect(portals).toHaveLength(1);
+  });
+
+  it("goes by its length where both ends are out of view", () => {
+    const at = (length: number) => buildTunnels([{ ...line([0, 0], [length, 0]), open: [true, true] }], () => 100);
+    expect(at(60)).toHaveLength(0);
+    expect(at(400)).toHaveLength(1);
+  });
+
+  it("are none inside a building or between the places of a car park", () => {
+    const kindOf = (properties: Record<string, unknown>) => tunnelKindOf(properties, TUNNEL_KINDS);
+    expect(kindOf({ type: "path", subtype: "cycleway" })).toBe("path");
+    expect(kindOf({ type: "steps", indoor: 1 })).toBeUndefined();
+    expect(kindOf({ type: "service", service: "driveway" })).toBe("service");
+    expect(kindOf({ type: "service", service: "parking_aisle" })).toBeUndefined();
+    expect(kindOf({ type: "primary", indoor: 1 })).toBe("primary");
+    expect(kindOf({ type: "primary", landmark: 1 })).toBeUndefined();
   });
 });
 

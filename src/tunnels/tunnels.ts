@@ -1,6 +1,7 @@
-import { familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
+import { closest, familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
 import type { Ground, Point, Road } from "../bridges/types";
-import { PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelPiece } from "./types";
+import { finish, type Steps } from "../mesh";
+import { isCoveredKind, PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelPiece } from "./types";
 
 /** Distance (m) between two stations along a tunnel. */
 const STATION_M = 10;
@@ -14,6 +15,14 @@ const COVERED_M = 40;
 const FOOT_M = 12;
 const FOOT_CLIMB = 0.06;
 const COVER_STEP = 2;
+/** What needs a rise above it (`COVERED_KINDS`) is a tunnel from this height (m) of the terrain over its ends on ... */
+const RISE_M = 3;
+/** ... and this length (m): no bank is narrower. With its ends out of view only the length tells: a passage is not that long. */
+const LEAST_M = 15;
+const LONG_M = 150;
+/** A network is one if so much of its length is below a rise: the passages of a station reach below a bank here and there. */
+const UNDER_SHARE = 0.3;
+const CELL_M = 24;
 
 export interface TunnelStation {
   x: number;
@@ -46,6 +55,9 @@ interface Line {
   nodes: [number, number];
 }
 
+/** What joins up. Service roads do so on their own: whether they are tunnels at all is another question than for a road. */
+const groupOf = (kind: TunnelKind) => (kind === "service" ? kind : familyOf(kind));
+
 const distance = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 /** The pieces of the tiles as whole lines between their ends and forks. */
@@ -60,7 +72,7 @@ function join(pieces: TunnelPiece[]) {
   };
   const lines: (Line | undefined)[] = [];
   for (const { points, kind, ramp, layer, open } of pieces) {
-    const ends = [nodeAt(points[0], familyOf(kind)), nodeAt(points[points.length - 1], familyOf(kind))] as [number, number];
+    const ends = [nodeAt(points[0], groupOf(kind)), nodeAt(points[points.length - 1], groupOf(kind))] as [number, number];
     if (ends[0] === ends[1]) continue;
     ends.forEach((n, i) => {
       nodes[n].lines.add(lines.length);
@@ -99,17 +111,125 @@ function stationsAlong({ points, layers }: Line) {
   return out;
 }
 
+/** Places every 10 m or so along a line and at its ends, however many bends it has, and its length. */
+function samplesOf(points: Point[]) {
+  const length = points.reduce((sum, p, i) => (i ? sum + distance(points[i - 1], p) : 0), 0);
+  const step = length / Math.max(1, Math.round(length / STATION_M));
+  const samples = [{ p: points[0], at: 0 }];
+  let at = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]];
+    const d = distance(a, b);
+    for (let next = samples.length * step; d && next <= at + d + 1e-6; next = samples.length * step) {
+      const t = (next - at) / d;
+      samples.push({ p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], at: next });
+    }
+    at += d;
+  }
+  return { samples, length };
+}
+
+/**
+ * The lines without those that need the terrain to rise above them where it does not: from its height where they come out,
+ * straight from one end to the other, in a network from the highest of its ends on. And the ends of the others that lie at
+ * another tunnel instead of on the ground.
+ */
+function throughGround({ nodes, lines }: ReturnType<typeof join>, ground: Ground, recall: Recall, inside: () => Point[][]) {
+  const within = new Set<number>();
+  const covered = lines.filter(({ kind }) => isCoveredKind(kind));
+  if (!covered.length) return { lines, within };
+  const linesAt = nodes.map(() => [] as Line[]);
+  for (const line of covered) for (const n of line.nodes) linesAt[n].push(line);
+  let meets: ((p: Point) => boolean) | undefined;
+  const isTunnel = (network: Set<Line>) => {
+    const members = [...network].map((line) => ({ line, ...samplesOf(line.points) }));
+    const length = members.reduce((sum, m) => sum + m.length, 0);
+    if (length < LEAST_M) return false;
+    const terrain = members.map(({ samples }) => samples.map(({ p }) => ground(...p) ?? NaN));
+    const ends = [...new Set([...network].flatMap(({ nodes }) => nodes))].filter((n) => linesAt[n].length === 1);
+    const isOpen = ends.some((n) => nodes[n].open);
+    const heights = new Map(ends.map((n) => [n, nodes[n].open ? recall(linesAt[n][0].kind, ...nodes[n].point) : ground(...nodes[n].point)]));
+    const highest = Math.max(...terrain.flat().filter((h) => !Number.isNaN(h)));
+    // On level ground, as most in a city are, there is no need to look any further.
+    if (!isOpen && !(highest - Math.min(...[...heights.values()].map((h) => h ?? Infinity)) > RISE_M)) return false;
+    meets ??= meeting(inside());
+    for (const n of ends)
+      if (!nodes[n].open && meets(nodes[n].point)) {
+        within.add(n);
+        heights.set(n, recall(linesAt[n][0].kind, ...nodes[n].point));
+      }
+    const known = [...heights.values()].filter((h) => h !== undefined);
+    if (known.length) {
+      const top = Math.max(...known);
+      let under = 0;
+      members.forEach(({ line, samples, length }, m) => {
+        const [from = top, to = top] = network.size > 1 ? [] : line.nodes.map((n) => heights.get(n));
+        const share = terrain[m].filter((h, i) => h - (from + ((to - from) * samples[i].at) / length) > RISE_M).length / samples.length;
+        under += share * length;
+      });
+      return under > (network.size > 1 ? length * UNDER_SHARE : 0);
+    }
+    return isOpen && length > LONG_M;
+  };
+  const left = lines.filter(({ kind }) => !isCoveredKind(kind));
+  const seen = new Set<Line>();
+  for (const first of covered) {
+    if (seen.has(first)) continue;
+    const network = new Set([first]);
+    for (const { nodes } of network) for (const n of nodes) for (const line of linesAt[n]) network.add(line);
+    for (const line of network) seen.add(line);
+    if (isTunnel(network)) left.push(...network);
+    // What stays on the ground has no ends to look after.
+    else for (const { nodes: ends } of network) for (const n of ends) nodes[n].lines.clear();
+  }
+  return { lines: left, within };
+}
+
+/** Whether more than one of these tunnels is at a point: the end of one of them that lies at another. */
+function meeting(tunnels: Point[][]) {
+  const segments = new Grid<{ a: Point; b: Point; line: Point[] }>(CELL_M);
+  for (const line of tunnels)
+    for (let i = 1; i < line.length; i++) {
+      const [a, b] = [line[i - 1], line[i]];
+      const n = Math.max(1, Math.ceil(distance(a, b) / CELL_M));
+      for (let k = 0.5; k < n; k++) segments.add(a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n, { a, b, line });
+    }
+  return (p: Point) => new Set(segments.near(...p).flatMap(({ a, b, line }) => (closest(p, a, b).d < SNAP_M ? [line] : []))).size > 1;
+}
+
+/** The tunnels of {@link tunnelSteps}, in one go. */
+export function buildTunnels(...input: Parameters<typeof tunnelSteps>): Tunnel[] {
+  return finish(tunnelSteps(...input));
+}
+
 /**
  * Tunnels from the lines of the loaded tiles. The mirror image of a bridge: at its portals a tunnel lies on the ground,
  * between them it runs straight and gives way only downwards where the ground would not cover it. An end that is not
- * known, out of view in most cases, goes on level.
+ * known, out of view in most cases, goes on level. So does the end of a gallery or of a passage in a station that lies at
+ * another tunnel.
  */
-export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Recall = () => undefined, ways: Road[] = []): Tunnel[] {
-  const { nodes, lines } = join(pieces);
+export function* tunnelSteps(
+  pieces: TunnelPiece[],
+  ground: Ground,
+  recall: Recall = () => undefined,
+  ways: Road[] = [],
+  inside: () => Point[][] = () => [],
+): Steps<Tunnel[]> {
+  const joined = join(pieces);
+  const { nodes } = joined;
+  const { lines, within } = throughGround(joined, ground, recall, inside);
+  yield;
   const tips = new Grid<{ p: Point; family?: string }>(SNAP_M * 2);
   if (lines.length) for (const { points, family } of ways) for (const p of [points[0], points[points.length - 1]]) tips.add(...p, { p, family });
   const isPortal = nodes.map(
-    ({ point, family, lines, open }) => lines.size === 1 && !open && tips.near(...point).some((t) => t.family === family && distance(t.p, point) < SNAP_M),
+    ({ point, family, lines, open }, n) =>
+      lines.size === 1 &&
+      !open &&
+      !within.has(n) &&
+      // A path may go on as a road, and the other way round.
+      tips
+        .near(...point)
+        .some((t) => (t.family === family || ((family === "path" || family === "service") && t.family !== "track")) && distance(t.p, point) < SNAP_M),
   );
   /** How far (m) a portal stands in front of the tunnel's end. */
   const moved = new Map<number, number>();
@@ -136,7 +256,7 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
   for (const { nodes, kind } of lines) for (const n of nodes) kindAt.set(n, kind);
   const given = nodes.map(({ point, open, lines }, n) => {
     if (lines.size !== 1) return undefined;
-    return open ? recall(kindAt.get(n)!, ...point) : ground(...point);
+    return open || within.has(n) ? recall(kindAt.get(n)!, ...point) : ground(...point);
   });
 
   // The highest a tunnel may lie at each station: under the ground, from its portals on a slope down to there.
@@ -146,7 +266,9 @@ export function buildTunnels(pieces: TunnelPiece[], ground: Ground, recall: Reca
     const above = stations.map((s) => ground(s.x, s.y) ?? 1e4);
     const most = stations.map((s, i) => {
       const depth = DEPTH_M * Math.max(1, -s.layer);
-      const away = Math.min(...line.nodes.map((n, end) => (nodes[n].lines.size === 1 && !nodes[n].open ? (end ? length - s.at : s.at) : Infinity)));
+      const away = Math.min(
+        ...line.nodes.map((n, end) => (nodes[n].lines.size === 1 && !nodes[n].open && !within.has(n) ? (end ? length - s.at : s.at) : Infinity)),
+      );
       return above[i] - Math.min(depth, away * DESCENT);
     });
     return { line, stations, length, above, most };
