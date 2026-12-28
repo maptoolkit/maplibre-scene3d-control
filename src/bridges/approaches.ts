@@ -1,4 +1,4 @@
-import { closest, crossing, distance, familyOf, Grid, SNAP_M, type Family } from "./network";
+import { closest, crossing, distance, familyOf, Grid, lengthOf, SNAP_M, type Family } from "./network";
 import { kindOf, type BridgeKind, type Ground, type Point, type Road } from "./types";
 
 /** A bridge goes on past its ends by this share of its length, within these limits (m). */
@@ -143,7 +143,7 @@ function offPit(heights: number[], length: number, cliff: number): number {
  * of cuttings, quays and valleys, so at the end of a bridge the ground has often fallen already while the road is level.
  * 0 where the way climbs on as steeply, a real slope, or where there is no bank. Also over a pit farther on, with sides steeper than `cliff`.
  */
-function bankTop(heights: number[], cliff: number): number {
+function bankTop(heights: number[], length: number, cliff: number): number {
   const last = heights.length - 1;
   const [near, half, far] = [NEAR / STEP, NEAR / STEP / 2, FAR / STEP];
   const climb = (from: number, to: number) => (to > from ? (heights[to] - heights[from]) / ((to - from) * STEP) : 0);
@@ -162,7 +162,7 @@ function bankTop(heights: number[], cliff: number): number {
     // Up a cliff to the edge of a gorge, where the way is level, but not up a slope with a city on it.
     const edge = topFrom(0, false, Infinity);
     if (edge && last - edge >= near && climb(0, edge) > cliff && climb(edge, Math.min(last, edge + far)) <= LEVEL * 2) return edge * STEP;
-    return bankTop(heights.slice(0, SIGHT / STEP + 1), cliff);
+    return bankTop(heights.slice(0, SIGHT / STEP + 1), SIGHT, cliff);
   }
   const bank = (from: number) => {
     const top = topFrom(from, false);
@@ -176,7 +176,8 @@ function bankTop(heights: number[], cliff: number): number {
     const top = bank(i);
     if (top > i) i = k = top;
   }
-  return k * STEP;
+  // At the end of the way all of it: where that is the mouth of a tunnel in a cliff, two metres short would be a step.
+  return k === last ? length : k * STEP;
 }
 
 /**
@@ -301,14 +302,17 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
   const walks = ends.map((end, i) => walk(end, sights[i], !!end.ramp && besides[i].every((j) => ends[j].ramp)));
   const cliffs = ends.map(({ kind }) => (familyOf(kind) === "path" ? PATH_CLIFF : CLIFF));
   const heights = walks.map(({ line }) => heightsAlong(line, ground));
-  const tops = heights.map((h, i) => (h ? bankTop(h, cliffs[i]) : 0));
+  const tops = heights.map((h, i) => (h ? bankTop(h, lengthOf(walks[i].line), cliffs[i]) : 0));
   const lengths = walks.map(({ free }, i) =>
     Math.min(free, LONGEST, Math.max(SHORTEST, ends[i].room ?? 0, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))),
   );
   /** The shorter one of two lengths, unless the end would lie on a bank there. */
   const shorter = (i: number, length: number, limit: number) => {
     if (length <= limit) return length;
-    const [low, high] = [Math.max(0, limit), length].map((at) => heights[i]?.[Math.round(at / STEP)] ?? 0);
+    const [low, high] = [Math.max(0, limit), length].map((at) => {
+      const along = heights[i] ?? [];
+      return along[Math.min(along.length - 1, Math.round(at / STEP))] ?? 0;
+    });
     const isPath = familyOf(ends[i].kind) === "path";
     const climb = (high - low) / (length - Math.max(0, limit));
     return high - low > (isPath ? PATH_KERB : KERB) || climb > (isPath ? PATH_KERB_GRADE : KERB_GRADE) ? length : Math.max(0, limit);

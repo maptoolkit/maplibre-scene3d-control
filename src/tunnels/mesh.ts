@@ -1,11 +1,10 @@
 import { MeshBuilder, type Vec, type Vertex } from "../mesh";
-import type { Portal, Tunnel, TunnelStation } from "./tunnels";
+import { RECESS_M, type Portal, type Tunnel, type TunnelStation } from "./tunnels";
 import { PORTAL_HEIGHTS, widthOf, type TunnelPart } from "./types";
 
 export const TUNNEL_PARTS: readonly TunnelPart[] = ["portal", "mouth"];
-/** Thickness (m) of a portal's frame, and how far behind its front the dark begins. */
+/** Thickness (m) of a portal's frame. */
 const FRAME = 0.8;
-const RECESS = 1.2;
 /** The portal reaches this far into the ground. */
 const FOOT = 3;
 
@@ -27,20 +26,20 @@ function addPortal(mesh: MeshBuilder<TunnelPart>, portal: Portal, width: number,
     mesh.quad(at(first, s * inner, -FOOT), at(first, s * outer, -FOOT), at(first, s * outer, top), at(first, s * inner, top), front, "portal");
     mesh.quad(
       at(first, s * inner, -FOOT),
-      at(first, s * inner, -FOOT, RECESS),
-      at(first, s * inner, height, RECESS),
+      at(first, s * inner, -FOOT, RECESS_M),
+      at(first, s * inner, height, RECESS_M),
       at(first, s * inner, height),
       [dy * s, -dx * s, 0],
       "portal",
     );
   }
   mesh.quad(at(first, -inner, height), at(first, inner, height), at(first, inner, top), at(first, -inner, top), front, "portal");
-  mesh.quad(at(first, -inner, height), at(first, inner, height), at(first, inner, height, RECESS), at(first, -inner, height, RECESS), [0, 0, -1], "portal");
+  mesh.quad(at(first, -inner, height), at(first, inner, height), at(first, inner, height, RECESS_M), at(first, -inner, height, RECESS_M), [0, 0, -1], "portal");
   mesh.quad(
-    at(first, -inner, -FOOT, RECESS),
-    at(first, inner, -FOOT, RECESS),
-    at(first, inner, height, RECESS),
-    at(first, -inner, height, RECESS),
+    at(first, -inner, -FOOT, RECESS_M),
+    at(first, inner, -FOOT, RECESS_M),
+    at(first, inner, height, RECESS_M),
+    at(first, -inner, height, RECESS_M),
     front,
     "mouth",
   );

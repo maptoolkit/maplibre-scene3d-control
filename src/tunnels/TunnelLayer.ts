@@ -60,7 +60,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     const ways = pieces.length ? this.ways(scope) : [];
     yield;
     const inside = () => this.query(scope, TUNNELS).flatMap((feature) => this.cutter(scope)(feature).map(({ points }) => points));
-    const tunnels = yield* tunnelSteps(pieces, ground, this.recall(scope), ways, inside);
+    const tunnels = yield* tunnelSteps(pieces, ground, this.recall(scope), ways, inside, pieces.length ? this.bridgesBeside(scope) : []);
     this.remember(scope, tunnels);
     yield;
     // A portal has room for the end of the road.
