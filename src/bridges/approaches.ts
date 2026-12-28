@@ -7,6 +7,8 @@ const SHORTEST = 8;
 const LONGEST = 40;
 /** The way ahead is looked at for this far (m). */
 export const SIGHT = 64;
+/** ... and this far where the end lies in the wall of a gorge, which the terrain model can make this wide. */
+const GORGE_SIGHT = 140;
 /** Ways that share a point of the data are this close (m) in the tiles, which round it. */
 const SAME_M = 0.25;
 /** Less room than this (m) before the next junction is not worth it. */
@@ -27,6 +29,8 @@ const LEVEL = 0.03;
 /** The climb is measured over this length (m), the one farther on over the length behind it. */
 const NEAR = 8;
 const FAR = 24;
+/** A bank is looked for this far (m), if one can see farther than that. */
+const REACH = LONGEST + FAR / 2;
 /** Lower than this (m) it is not a bank but the roughness of the terrain. */
 const BANK = 0.25;
 /** A bank up to this high (m) may be as gentle as a street that slopes down to its bridge: quays, blurred over their whole length. */
@@ -51,9 +55,9 @@ const unit = (a: Point, b: Point): Point => {
   return [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
 };
 
-/** Looks up the ways on the ground by place. */
-function index(ways: Road[], ends: FreeEnd[]) {
-  const reach = SIGHT + ROW_M;
+/** Looks up the ways on the ground by place, as far as one looks from the ends. */
+function index(ways: Road[], ends: FreeEnd[], sight: number) {
+  const reach = sight + ROW_M;
   const close = new Grid<Point>(reach);
   for (const { at } of ends) close.add(...at, at);
   const cell = 24;
@@ -105,8 +109,8 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
   const [near, half, far] = [NEAR / STEP, NEAR / STEP / 2, FAR / STEP];
   const climb = (from: number, to: number) => (to > from ? (heights[to] - heights[from]) / ((to - from) * STEP) : 0);
   /** From `k` on to where the way is level, or with `slopes` to where it climbs as it does farther on. */
-  const topFrom = (k: number, slopes: boolean): number | undefined => {
-    for (; k < last && k * STEP < LONGEST + FAR / 2; k++) {
+  const topFrom = (k: number, slopes: boolean, reach = REACH): number | undefined => {
+    for (; k < last && k * STEP < reach; k++) {
       const middle = Math.min(last, k + near);
       // Too short to tell what it does farther on: as if level.
       const beyond = slopes && last - middle >= near ? Math.max(0, climb(middle, Math.min(last, middle + far))) : 0;
@@ -115,6 +119,12 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
     }
     return k === last ? k : undefined;
   };
+  if (last * STEP > SIGHT) {
+    // Up a cliff to the edge of a gorge, where the way is level, but not up a slope with a city on it.
+    const edge = topFrom(0, false, Infinity);
+    if (edge && last - edge >= near && climb(0, edge) > cliff && climb(edge, Math.min(last, edge + far)) <= LEVEL * 2) return edge * STEP;
+    return bankTop(cut(line, SIGHT), ground, cliff);
+  }
   const bank = (from: number) => {
     const top = topFrom(from, false);
     return top !== undefined && heights[top] - heights[from] <= QUAY ? top : (topFrom(from, true) ?? from);
@@ -137,13 +147,20 @@ function bankTop(line: Point[], ground: Ground, cliff: number): number {
  */
 export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point[][] {
   if (!ends.length || !ways.length) return ends.map(() => []);
-  const { tips, segments } = index(ways, ends);
+  // No road or track climbs like the wall of a gorge: up there the bridge ends.
+  const sights = ends.map(({ at, from, kind }) => {
+    if (familyOf(kind) === "path") return SIGHT;
+    const [ux, uy] = unit(from, at);
+    const [foot, top] = [ground(...at), ground(at[0] + ux * FAR, at[1] + uy * FAR)];
+    return foot !== undefined && top !== undefined && top - foot > FAR * CLIFF * 2 ? GORGE_SIGHT : SIGHT;
+  });
+  const { tips, segments } = index(ways, ends, Math.max(...sights));
 
   const row = new Grid<number>(ROW_M);
   ends.forEach(({ at }, i) => row.add(...at, i));
 
   /** The way ahead as far as one looks, and how much of it is free (m): up to the next junction. */
-  const walk = ({ at, from, kind }: FreeEnd): { line: Point[]; free: number } => {
+  const walk = ({ at, from, kind }: FreeEnd, sight: number): { line: Point[]; free: number } => {
     const family: Family = familyOf(kind);
     const line: Point[] = [at];
     const chain = new Set<Road>();
@@ -152,7 +169,7 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
     let width = 0;
     // Where the next junction is, and whether it is one.
     let free: number | undefined;
-    while (length < SIGHT) {
+    while (length < sight) {
       const p = line[line.length - 1];
       const around = tips.near(...p).filter((t) => !chain.has(t.way) && t.way.family === family && distance(t.p, p) < SNAP_M);
       // Tracks that close in on each other before a switch: its own, not the one beside it.
@@ -177,11 +194,11 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
       const { way, points } = onward;
       chain.add(way);
       width = Math.max(width, way.width);
-      for (let i = 1; i < points.length && length < SIGHT; i++) {
+      for (let i = 1; i < points.length && length < sight; i++) {
         const [a, b] = [line[line.length - 1], points[i]];
         const d = distance(a, b);
         if (d < 0.05) continue;
-        const t = Math.min(1, (SIGHT - length) / d);
+        const t = Math.min(1, (sight - length) / d);
         line.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         length += d * t;
         dir = unit(a, b);
@@ -223,7 +240,7 @@ export function approaches(ends: FreeEnd[], ways: Road[], ground: Ground): Point
       return j === i || (familyOf(other.kind) === familyOf(end.kind) && distance(other.at, end.at) < ROW_M && ux * vx + uy * vy > 0.95);
     });
   });
-  const walks = ends.map(walk);
+  const walks = ends.map((end, i) => walk(end, sights[i]));
   const tops = walks.map(({ line }, i) => bankTop(line, ground, familyOf(ends[i].kind) === "path" ? PATH_CLIFF : CLIFF));
   const lengths = walks.map(({ free }, i) =>
     Math.min(free, LONGEST, Math.max(SHORTEST, ends[i].room ?? 0, SHARE * Math.max(...besides[i].map((j) => ends[j].length)))),

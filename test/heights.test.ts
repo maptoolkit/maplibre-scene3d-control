@@ -1,0 +1,216 @@
+import { describe, expect, it } from "vitest";
+import { buildBridges, type Bridge } from "../src/bridges/network";
+import type { BridgePiece, Point, Road } from "../src/bridges/types";
+
+const piece = (points: Point[], extra: Partial<BridgePiece> = {}): BridgePiece => ({ points, kind: "motorway", ...extra });
+const way = (points: Point[], family: Road["family"] = "road"): Road => ({ points, width: family === "path" ? 0 : 11, family });
+const flat = () => 0;
+/** The deck of a bridge closest to a point. */
+const deckAt = ({ stations }: Bridge, x: number, y: number) => {
+  const s = stations.reduce((best, s) => (Math.hypot(s.x - x, s.y - y) < Math.hypot(best.x - x, best.y - y) ? s : best));
+  return s.base + s.camber;
+};
+/** The steepest stretch of a bridge (m per m). */
+const steepest = ({ stations }: Bridge) =>
+  Math.max(...stations.slice(1).map((s, i) => Math.abs(s.base + s.camber - stations[i].base - stations[i].camber) / (s.at - stations[i].at)));
+
+describe("the heights of bridges", () => {
+  it("do not lift each other for ever in a knot", () => {
+    // Over the middle of a bridge, and with both ends joined to its ends.
+    const bridges = buildBridges(
+      [
+        piece(
+          [
+            [0, 0],
+            [60, 0],
+          ],
+          { layer: 1 },
+        ),
+        piece(
+          [
+            [30, -30],
+            [30, 30],
+          ],
+          { layer: 2 },
+        ),
+        piece(
+          [
+            [0, 0],
+            [30, -30],
+          ],
+          { kind: "trunk", layer: 1 },
+        ),
+        piece(
+          [
+            [60, 0],
+            [30, 30],
+          ],
+          { kind: "trunk", layer: 1 },
+        ),
+      ],
+      flat,
+    );
+    const top = Math.max(...bridges.flatMap(({ stations }) => stations.map((s) => s.base + s.camber)));
+    expect(top).toBeLessThan(18);
+  });
+
+  it("join where a tile cuts a piece too short to be a bridge", () => {
+    for (const order of [
+      [0, 1, 2],
+      [1, 2, 0],
+      [2, 1, 0],
+    ]) {
+      const pieces = [
+        piece([
+          [0, 0],
+          [100, 0],
+        ]),
+        piece([
+          [100.5, 0],
+          [101.7, 0],
+        ]),
+        piece([
+          [101.7, 0],
+          [200, 0],
+        ]),
+      ];
+      expect(
+        buildBridges(
+          order.map((i) => pieces[i]),
+          flat,
+        ),
+      ).toHaveLength(1);
+    }
+  });
+
+  it("end at the edge of a gorge, not in the wall that the terrain model makes of it", () => {
+    /** Level at 100 m, and from there 50 m down over 90 m to each side of the river. */
+    const gorge = (x: number) => Math.min(100, Math.max(0, 50 + (Math.abs(x) - 100) * 0.55));
+    const road = way([
+      [100, 0],
+      [500, 0],
+    ]);
+    const [bridge] = buildBridges(
+      [
+        piece([
+          [-190, 0],
+          [100, 0],
+        ]),
+      ],
+      gorge,
+      undefined,
+      [road],
+    );
+    expect(bridge.approach[1]).toBeGreaterThan(80);
+    expect(Math.min(...bridge.stations.map((s) => s.base))).toBeGreaterThan(95);
+    // On a slope that goes on it stays at the foot.
+    const slope = (x: number) => Math.max(0, 50 + (x - 100) * 0.55);
+    expect(
+      buildBridges(
+        [
+          piece([
+            [-190, 0],
+            [100, 0],
+          ]),
+        ],
+        slope,
+        undefined,
+        [road],
+      )[0].approach[1],
+    ).toBeLessThan(60);
+  });
+
+  const deck = piece(
+    [
+      [0, 0],
+      [600, 0],
+    ],
+    { kind: "trunk", layer: 1 },
+  );
+  /** 15 m deep below the deck. */
+  const dip = (x: number) => (x <= 0 || x >= 600 ? 15 : Math.max(0, 15 - Math.min(x, 600 - x) * 0.3));
+
+  it("leave a path that comes from under a road's deck down there", () => {
+    const path = piece(
+      [
+        [300, 0],
+        [340, 0],
+      ],
+      { kind: "path", layer: 1 },
+    );
+    const goesOn = [
+      way(
+        [
+          [200, 60],
+          [300, 0],
+        ],
+        "path",
+      ),
+      way(
+        [
+          [340, 0],
+          [420, 60],
+        ],
+        "path",
+      ),
+    ];
+    const below = buildBridges([deck, path], dip, undefined, goesOn).find(({ kind }) => kind === "path")!;
+    expect(below.carried).toBe(false);
+    expect(Math.max(...below.stations.map((s) => s.base + s.camber))).toBeLessThan(6);
+    // One that leads nowhere else belongs to the deck.
+    expect(buildBridges([deck, path], dip).find(({ kind }) => kind === "path")!.carried).toBe(true);
+  });
+
+  it("keep a path on the deck where a piece of it has no tag for its bridge", () => {
+    const line = (from: number, to: number): Point[] => [
+      [from, 6],
+      [to, 6],
+    ];
+    // Nor has the road a layer there.
+    const roads = [
+      [0, 250, 1],
+      [250, 340, 0],
+      [340, 600, 1],
+    ].map(([from, to, layer]) =>
+      piece(
+        [
+          [from, 0],
+          [to, 0],
+        ],
+        { kind: "trunk", layer },
+      ),
+    );
+    const bridges = buildBridges(
+      [...roads, piece(line(0, 280), { kind: "path", layer: 1 }), piece(line(310, 600), { kind: "path", layer: 1 })],
+      dip,
+      undefined,
+      [way(line(280, 310), "path")],
+    );
+    const paths = bridges.filter(({ kind }) => kind === "path");
+    const road = bridges.find(({ kind }) => kind === "trunk")!;
+    for (const path of paths) {
+      expect(steepest(path)).toBeLessThan(0.15);
+      expect(Math.abs(deckAt(path, 295, 6) - deckAt(road, 295, 0))).toBeLessThan(0.6);
+    }
+  });
+
+  it("raise a road that ends out of view over the path below it", () => {
+    const road = piece(
+      [
+        [0, 0],
+        [120, 0],
+      ],
+      { kind: "trunk", layer: 2, open: [true, true] },
+    );
+    const path = piece(
+      [
+        [60, -100],
+        [60, 100],
+      ],
+      { kind: "path", layer: 1 },
+    );
+    const bridges = buildBridges([road, path], flat);
+    const [over, under] = (["trunk", "path"] as const).map((kind) => bridges.find((b) => b.kind === kind)!);
+    expect(deckAt(over, 60, 0) - deckAt(under, 60, 0)).toBeGreaterThan(4.5);
+  });
+});
