@@ -94,7 +94,7 @@ export class Builder {
       if (lines) lines.given += rows.length;
       this.post(
         { type: "done", id, built, made: built || isLate ? made(courses) : undefined, took: performance.now() - start, lines: lines?.id, rows },
-        built ? [built.mesh, ...(built.ribbons ? [built.ribbons.buffer] : [])] : [],
+        built ? [built.mesh, ...[built.boxes, built.ribbons, built.ribbonBoxes].flatMap((data) => (data ? [data.buffer as ArrayBuffer] : []))] : [],
       );
     } catch (error) {
       this.post({ type: "done", id, took: 0, rows: [], error: String((error as Error)?.stack ?? error) });

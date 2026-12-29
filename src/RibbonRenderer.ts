@@ -1,3 +1,5 @@
+import { boxesOf, inView } from "./inView";
+import type { Steps } from "./mesh";
 import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
 
 const VERTEX = `#version 300 es
@@ -98,6 +100,18 @@ function throughOf(m: Float32Array, metres: number): [number, number, number] {
   return [metres * size, m[14] - a * m[15], size];
 }
 
+/** The two triangles of a stretch of a ribbon. */
+const CORNERS = 6;
+export const ribbonBoxesOf = (vertices: Float32Array): Steps<Float32Array> =>
+  boxesOf(vertices, RIBBON_FLOATS, CORNERS, (at) => Math.hypot(vertices[at + 4], vertices[at + 5]));
+
+/** How far (m) the lines of the table go to the side, see `across` in the shader. */
+function reachOf(table: Float32Array) {
+  let most = 0;
+  for (let at = 4; at < table.length; at += TEXELS * 4) most = Math.max(most, table[at] * 1.15 + 0.1 + Math.abs(table[at + 3]));
+  return most;
+}
+
 /** Draws the ribbons of `buildRibbons` as the style draws its lines, with widths and colours of the map's zoom. */
 export class RibbonRenderer {
   private readonly program: WebGLProgram;
@@ -108,6 +122,8 @@ export class RibbonRenderer {
   private count = 0;
   /** For which zoom the table on the GPU is. */
   private shown = "";
+  private boxes?: Float32Array;
+  private reach = 0;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -144,9 +160,11 @@ export class RibbonRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  set(vertices: Float32Array, lines: StyleLines) {
+  /** `boxes`: to draw only what is in view. */
+  set(vertices: Float32Array, lines: StyleLines, boxes?: Float32Array) {
     const { gl } = this;
     this.lines = lines;
+    this.boxes = boxes;
     this.count = vertices.length / RIBBON_FLOATS;
     this.shown = "";
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
@@ -162,9 +180,11 @@ export class RibbonRenderer {
     const shown = `${zoom}|${lines.usesState ? JSON.stringify(globalState) : ""}`;
     if (shown !== this.shown) {
       this.shown = shown;
+      const table = lines.table(zoom, latitude, globalState);
+      this.reach = reachOf(table);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXELS, lines.size, 0, gl.RGBA, gl.FLOAT, lines.table(zoom, latitude, globalState));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEXELS, lines.size, 0, gl.RGBA, gl.FLOAT, table);
       for (const [name, value] of [
         [gl.TEXTURE_MIN_FILTER, gl.NEAREST],
         [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
@@ -173,6 +193,8 @@ export class RibbonRenderer {
       ])
         gl.texParameteri(gl.TEXTURE_2D, name, value);
     }
+    const ranges = this.boxes ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach) : [0, this.count / CORNERS];
+    if (!ranges.length) return;
     gl.useProgram(program);
     const uniform = (name: string) => gl.getUniformLocation(program, name);
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
@@ -191,7 +213,7 @@ export class RibbonRenderer {
       gl.polygonOffset(-2, -4);
     }
     gl.bindVertexArray(this.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+    for (let i = 0; i < ranges.length; i += 2) gl.drawArrays(gl.TRIANGLES, ranges[i] * CORNERS, ranges[i + 1] * CORNERS);
     gl.bindVertexArray(null);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.depthFunc(gl.LEQUAL);

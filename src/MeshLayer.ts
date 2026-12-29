@@ -1,9 +1,10 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { areaOf, type Area } from "./area";
+import { boxesOf, inView } from "./inView";
 import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
 import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
-import { RibbonRenderer } from "./RibbonRenderer";
+import { ribbonBoxesOf, RibbonRenderer } from "./RibbonRenderer";
 import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
 import type { Built } from "./worker/protocol";
 
@@ -227,6 +228,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private indexed = 0;
   private colors = new Float32Array(0);
   private quads = 0;
+  /** Around its parts, to draw only those in view. */
+  private boxes: Float32Array = new Float32Array(0);
   /** Lines as the style draws them, set by the build. */
   protected ribbons: Ribbon[] = [];
   /** Whether they run under the ground: then they show only where something hides them, and shine through it. */
@@ -386,12 +389,16 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   }
 
   private drawMesh(map: MaplibreMap, gl: WebGL2RenderingContext, program: WebGLProgram, matrix: Float32Array, exaggeration: number) {
+    const wider = this.wider?.(map.getZoom(), this.origin.toLngLat().lat, map.getGlobalState?.() ?? {}) ?? new Float32Array(WIDTHS_MAX);
+    const reach = wider.reduce((most, w) => Math.max(most, Math.abs(w)), 0);
+    const ranges = inView(this.boxes, this.quads, matrix, exaggeration, reach);
+    if (!ranges.length) return;
     const uniform = (name: string) => gl.getUniformLocation(program, name);
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform4fv(uniform("u_colors"), this.recolor?.(this.colors, map.getZoom(), map.getGlobalState?.() ?? {}) ?? this.colors);
-    gl.uniform1fv(uniform("u_wider"), this.wider?.(map.getZoom(), this.origin.toLngLat().lat, map.getGlobalState?.() ?? {}) ?? new Float32Array(WIDTHS_MAX));
+    gl.uniform1fv(uniform("u_wider"), wider);
     const light = map.getLight() as { anchor?: string; position?: [number, number, number]; color?: string; intensity?: number };
     const [r, azimuth, polar] = light.position ?? [1.15, 210, 30];
     // The light's angle runs clockwise from north; with the viewport as its anchor it turns with the map.
@@ -402,7 +409,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniform1f(uniform("u_lightintensity"), light.intensity ?? 0.5);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.vao!);
-    gl.drawElements(gl.TRIANGLES, this.quads * QUAD.length, gl.UNSIGNED_INT, 0);
+    for (let i = 0; i < ranges.length; i += 2) gl.drawElements(gl.TRIANGLES, ranges[i + 1] * QUAD.length, gl.UNSIGNED_INT, ranges[i] * QUAD.length * 4);
     gl.bindVertexArray(null);
   }
 
@@ -594,25 +601,31 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     yield;
     const mesh = yield* pack(vertices);
     yield;
+    const shorts = new Int16Array(mesh);
+    const boxes = yield* boxesOf(new Float32Array(mesh), PACKED_BYTES / 4, 4, (at) => Math.hypot(shorts[at * 2 + 10], shorts[at * 2 + 11]) / GROW_UNIT);
+    yield;
     this.settle?.(scope, true);
     yield;
     const ribbons = lines && (yield* ribbonSteps(this.ribbons, lines));
     yield;
-    const result: Built = { mesh, ribbons, origin: [origin.x, origin.y], flat };
+    const ribbonBoxes = ribbons && (yield* ribbonBoxesOf(ribbons));
+    yield;
+    const result: Built = { mesh, boxes, ribbons, ribbonBoxes, origin: [origin.x, origin.y], flat };
     if (this.onBuilt) this.onBuilt(result);
     else this.put(result, lines);
   }
 
   /** Puts a build on the map; `made` comes with one from elsewhere. */
-  private put({ mesh, ribbons, origin, flat }: Built, lines?: StyleLines, made?: unknown) {
+  private put({ mesh, boxes, ribbons, ribbonBoxes, origin, flat }: Built, lines?: StyleLines, made?: unknown) {
     const { map, gl } = this;
     if (!map || !gl) return;
     if (made !== undefined) this.take?.(made);
-    if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
+    if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines, ribbonBoxes);
     this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
     this.drawn?.();
     this.quads = mesh.byteLength / PACKED_BYTES / 4;
+    this.boxes = boxes;
     this.index(gl, this.quads);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
