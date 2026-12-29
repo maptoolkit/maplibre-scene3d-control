@@ -141,10 +141,22 @@ describe("Names", () => {
     expect(at(14)).toBe(0);
   });
 
-  it("stay on the ground over a short passage, over ground that is not known yet, and without an id to hide them by", () => {
-    const short = { ...tunnel, points: [tunnel.points[0], { x: 60, y: 0, height: 100 }] };
-    expect(run([road(1, 0)], [short]).labels()).toEqual([]);
-    expect(run([road(1, 0)], [short], "lifts").labels()).not.toEqual([]);
+  it("go by how far a short tunnel is from the ground: at once, from zoom 15 on or not at all", () => {
+    const short = (apart: number): NameCourse => ({ ...tunnel, apart, points: [tunnel.points[0], { x: 60, y: 0, height: 100 }] });
+    const zooms = (cut?: GroundCut) => cut?.features.map(({ properties: p, geometry }) => [p[NAME_FROM], p[NAME_TO], geometry.coordinates.length]);
+    expect(zooms(run([road(1, 0)], [short(30)]).cut())).toEqual([[undefined, undefined, 2]]);
+    const { cut, labels } = run([road(1, 0)], [short(8)]);
+    expect(zooms(cut())).toEqual([
+      [undefined, 15, 1],
+      [15, undefined, 2],
+    ]);
+    expect(labels().length).toBeGreaterThan(0);
+    for (const { properties } of labels()) expect(properties[NAME_FROM]).toBeGreaterThanOrEqual(15);
+    expect(run([road(1, 0)], [short(1)]).labels()).toEqual([]);
+    expect(run([road(1, 0)], [{ ...short(8), zoom: 12 }]).labels()).toEqual([]);
+  });
+
+  it("stay on the ground over ground that is not known yet, and without an id to hide them by", () => {
     const unknown = { ...tunnel, points: tunnel.points.map((p) => ({ ...p, height: -1e4 })) };
     expect(run([road(1, 0)], [unknown]).labels()).toEqual([]);
     expect(run([{ ...road(1, 0), id: undefined }], [tunnel]).labels()).toEqual([]);

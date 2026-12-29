@@ -249,6 +249,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
         type: typeOf(kind),
         zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)),
         points: stations.map(({ x, y, base }) => ({ x, y, height: base * exaggeration })),
+        apart: Math.max(...stations.map(({ base, ground }) => Math.abs(base - ground))) * exaggeration,
       })),
       roads: [],
     };
