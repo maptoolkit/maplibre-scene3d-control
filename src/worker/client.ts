@@ -9,7 +9,6 @@ import { ViewReader } from "./view";
 /** What a layer is over there, and what of its options changes from build to build. */
 export interface RemoteLayer {
   message: Omit<AddMessage, "type" | "id">;
-  far?: () => boolean;
   shown?: () => boolean;
   decks?: () => string;
 }
@@ -104,7 +103,6 @@ export class RemoteBuilds implements Remote {
         id,
         lines: lines && this.lines!.id,
         layers: isNew ? { layers: lines.spec, globalState: lines.globalState } : undefined,
-        far: layer.far?.() ?? true,
         shown: layer.shown?.() ?? false,
         decks: layer.decks?.(),
         courses,

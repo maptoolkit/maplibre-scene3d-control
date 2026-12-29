@@ -1164,11 +1164,9 @@ describe("bridgeFilter", () => {
       [6, 12, 13, 14].filter((zoom) => filter({ zoom } as never, { type: 2, properties: { type, subtype: "rail", crossing: "bridge" } } as never));
   };
 
-  it("takes the kinds of long bridges from all tiles, unless the map is a globe", () => {
-    const far = takenBy(bridgeFilter(kinds, 14, true));
+  it("takes the kinds of long bridges from all tiles", () => {
+    const far = takenBy(bridgeFilter(kinds, 14));
     expect(kinds.map(far)).toEqual([[6, 12, 13, 14], [6, 12, 13, 14], [6, 12, 13, 14], [14]]);
-    const globe = takenBy(bridgeFilter(kinds, 14, false));
-    for (const kind of kinds) expect(globe(kind)).toEqual([14]);
   });
 
   it("has decks in the finest tiles, for the first kinds one zoom earlier", () => {

@@ -85,7 +85,6 @@ export interface BuildMessage {
   /** Number of the style's lines, and what they are when they are new. */
   lines?: number;
   layers?: { layers: LineLayerSpecification[]; globalState: Record<string, unknown> };
-  far: boolean;
   shown: boolean;
   decks?: string;
   /** Whether the courses of the decks are asked for as well. */

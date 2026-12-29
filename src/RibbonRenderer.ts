@@ -1,6 +1,10 @@
+import { PROJECT, type Globe } from "./globe";
 import { boxesOf, inView } from "./inView";
 import type { Steps } from "./mesh";
 import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
+
+/** On a globe a float holds the depth of the terrain only to about 3 % of the distance: MapLibre works it out from the middle of the earth. */
+const GLOBE_DEPTH = 0.04;
 
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
@@ -10,12 +14,14 @@ uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec3 u_through; // how much nearer the depth is, what turns that into depth, and how long a metre is
 uniform highp sampler2D u_table;
+${PROJECT}
 flat out vec4 v_color;
 flat out vec4 v_shape;
 flat out vec4 v_dashes;
 flat out vec4 v_more;
 flat out float v_reach;
 out vec2 v_at; // along, across
+out float v_horizon; // below 0 behind it
 void main() {
   int row = int(a_look.x + 0.5);
   v_color = texelFetch(u_table, ivec2(0, row), 0);
@@ -28,19 +34,22 @@ void main() {
   v_at = vec2(a_line.z, across * a_line.w);
   vec2 side = a_line.xy * (v_at.y - v_shape.w);
   vec4 at = vec4(a_position.xy, a_position.z * u_exaggeration + a_position.w, 1.0);
+  v_horizon = 1.0;
   if (hidden) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   else if (v_reach < 0.0) {
     // Across the line as the screen shows it. A metre at depth w is as long as the rows of the matrix over w.
-    gl_Position = u_matrix * at;
-    vec4 ahead = u_matrix * vec4(a_line.y, -a_line.x, a_look.z * length(a_line.xy), 0.0);
+    gl_Position = project(at, v_horizon);
+    vec4 way = vec4(a_line.y, -a_line.x, a_look.z * length(a_line.xy), 0.0);
+    float there;
+    vec4 ahead = u_transition > 0.0 ? (project(at + way * 100.0, there) - gl_Position) / 100.0 : u_matrix * way;
     vec2 metre = vec2(length(vec3(u_matrix[0].x, u_matrix[1].x, u_matrix[2].x)), length(vec3(u_matrix[0].y, u_matrix[1].y, u_matrix[2].y)));
     vec2 along = (ahead.xy * gl_Position.w - gl_Position.xy * ahead.w) / metre;
     float size = length(along);
     if (size > 0.0) gl_Position.xy += vec2(-along.y, along.x) / size * (v_at.y - v_shape.w) * metre;
-  } else gl_Position = u_matrix * (at + vec4(side, 0.0, 0.0));
+  } else gl_Position = project(at + vec4(side * widthOf(at.xy), 0.0, 0.0), v_horizon);
   // The place on the screen stays, only the depth is that of a point nearer to the camera, or farther away.
   float farther = v_reach < 0.0 ? 0.0 : a_look.z * u_through.z;
-  float nearer = min(u_through.x - farther, max(gl_Position.w, 0.0) * 0.5);
+  float nearer = min(u_through.x - farther + u_transition * ${GLOBE_DEPTH} * gl_Position.w, max(gl_Position.w, 0.0) * 0.5);
   if (nearer != 0.0 && gl_Position.w > 0.0) gl_Position.z += u_through.y * nearer / (gl_Position.w - nearer);
 }`;
 const FRAGMENT = `#version 300 es
@@ -51,6 +60,7 @@ flat in vec4 v_dashes;
 flat in vec4 v_more;
 flat in float v_reach;
 in vec2 v_at;
+in float v_horizon;
 uniform float u_opacity;
 out vec4 color;
 // How far a point along the line is from the next dash; negative inside one.
@@ -58,6 +68,7 @@ float toDash(float from, float dash, float at) { return max(from - at, at - from
 void main() {
   float across = abs(v_at.y);
   vec2 pixel = max(fwidth(v_at), vec2(1e-4)); // before any branch
+  if (v_horizon < 0.0) discard;
   if (v_reach > 0.0 && abs(v_at.y - v_shape.w) > v_reach) discard;
   float blur = v_shape.z + pixel.y;
   float alpha = clamp((v_shape.x + pixel.y * 0.5 - across) / blur, 0.0, 1.0);
@@ -83,6 +94,8 @@ void main() {
 /** How a layer wants its ribbons: under the ground they show only where something hides them. */
 export interface RibbonDraw {
   matrix: Float32Array;
+  /** Where the map is not flat, see `viewAround`. */
+  globe?: Globe;
   exaggeration: number;
   zoom: number;
   latitude: number;
@@ -172,7 +185,7 @@ export class RibbonRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  draw({ matrix, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0 }: RibbonDraw) {
+  draw({ matrix, globe, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0 }: RibbonDraw) {
     const { gl, program, lines } = this;
     if (!lines || !this.count || !(opacity > 0)) return;
     gl.activeTexture(gl.TEXTURE0);
@@ -193,11 +206,18 @@ export class RibbonRenderer {
       ])
         gl.texParameteri(gl.TEXTURE_2D, name, value);
     }
-    const ranges = this.boxes ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach) : [0, this.count / CORNERS];
+    // The planes of the view are those of the flat map.
+    const ranges = this.boxes && !globe ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach) : [0, this.count / CORNERS];
     if (!ranges.length) return;
     gl.useProgram(program);
     const uniform = (name: string) => gl.getUniformLocation(program, name);
     gl.uniformMatrix4fv(uniform("u_matrix"), false, matrix);
+    gl.uniform1f(uniform("u_transition"), globe?.transition ?? 0);
+    if (globe) {
+      gl.uniformMatrix4fv(uniform("u_globe"), false, globe.matrix);
+      gl.uniform4f(uniform("u_origin"), ...globe.origin);
+      gl.uniform4f(uniform("u_horizon"), ...globe.horizon);
+    }
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform1f(uniform("u_opacity"), opacity);
     gl.uniform3f(uniform("u_through"), ...throughOf(matrix, through));
@@ -206,7 +226,8 @@ export class RibbonRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    if (buried) gl.depthFunc(gl.GREATER);
+    if (buried)
+      gl.depthFunc(globe ? gl.ALWAYS : gl.GREATER); // see GLOBE_DEPTH
     else {
       // On top of the deck they lie on.
       gl.enable(gl.POLYGON_OFFSET_FILL);

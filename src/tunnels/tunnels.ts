@@ -26,6 +26,9 @@ const CLEAR_M = 6;
 /** A street crosses a portal whose roof is up to this far (m) above the ground there: the roof goes down below the street instead. */
 const OVER_STREET_M = 2;
 const BELOW_STREET_M = 0.3;
+/** Stands for the height (m) of ground that has not loaded: above all there is. */
+const UNKNOWN = 1e4;
+const HIGHEST = 9e3;
 /** The dark of a portal begins this far (m) behind its front. */
 export const RECESS_M = 1.2;
 /** A bridge lies ahead of a mouth if it begins in this direction (cosine). */
@@ -330,7 +333,7 @@ export function* tunnelSteps(
   const shapeOf = (line: Line) => {
     const stations = stationsAlong(line);
     const { at: length } = stations[stations.length - 1];
-    const above = stations.map((s) => ground(s.x, s.y) ?? 1e4);
+    const above = stations.map((s) => ground(s.x, s.y) ?? UNKNOWN);
     const most = stations.map((s, i) => {
       const depth = DEPTH_M * Math.max(1, -s.piece.layer);
       const away = Math.min(
@@ -348,7 +351,7 @@ export function* tunnelSteps(
     yield;
   }
   yield;
-  const ceiling = nodes.map(() => 1e4);
+  const ceiling = nodes.map(() => UNKNOWN);
   for (const { line, most } of shapes) line.nodes.forEach((n, end) => (ceiling[n] = Math.min(ceiling[n], most[end ? most.length - 1 : 0])));
 
   const links = nodes.map(() => [] as { to: number; weight: number }[]);
@@ -365,7 +368,11 @@ export function* tunnelSteps(
     const known = [...members].filter((n) => given[n] !== undefined);
     const free = [...members].filter((n) => given[n] === undefined);
     // Nothing known: level, where the ground covers all of it.
-    const lowest = () => Math.min(...shapes.filter(({ line }) => members.has(line.nodes[0])).flatMap(({ most }) => most));
+    const lowest = () => {
+      const low = Math.min(...shapes.filter(({ line }) => members.has(line.nodes[0])).flatMap(({ most }) => most));
+      // No heights have loaded at all: MapLibre draws the terrain at 0 then.
+      return low > HIGHEST ? low - UNKNOWN : low;
+    };
     const level = known.length ? known.reduce((sum, n) => sum + given[n]!, 0) / known.length : lowest();
     for (const n of members) settled[n] = known.length > 0 && free.every((f) => links[f].length > 1);
     for (const n of free) heights[n] = Math.min(level, ceiling[n]);
