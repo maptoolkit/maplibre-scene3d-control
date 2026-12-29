@@ -3,6 +3,7 @@ import type { Map as MaplibreMap, SymbolLayerSpecification } from "maplibre-gl";
 import { blendProjection, canLiftSymbols, LineHeights, LineLabels, liftSymbols } from "../src/lineLabels";
 import { LABEL_HEIGHT, LABEL_KIND, type DeckLabels } from "../src/bridges/labels";
 import { NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO } from "../src/names";
+import { closest } from "../src/bridges/network";
 import { MercatorCoordinate } from "../src/mercator";
 
 const line = (coordinates: number[][], properties: Record<string, unknown> = {}): DeckLabels["features"][number] => ({
@@ -33,6 +34,23 @@ describe("LineHeights", () => {
     expect(heights.at(...at(10.01, 47))).toBeCloseTo(1100, 0);
     expect(heights.at(...at(10.01, 47.0005))).toBe(500);
     expect(heights.at(...at(10.01, 47.1))).toBeUndefined();
+  });
+
+  it("finds the nearest of many lines wherever it is asked, as if it went through all", () => {
+    const wave = (n: number) => Array.from({ length: 30 }, (_, i) => [10 + i * 0.0004, 47 + n * 0.0001 + 0.0003 * Math.sin(i * (n + 1)), 100 * n + i]);
+    const lines = Array.from({ length: 12 }, (_, n) => wave(n));
+    const heights = new LineHeights(labelsOf(...lines.map((points) => line(points))));
+    for (let k = 0; k < 400; k++) {
+      const [x, y] = at(10 + ((k * 37) % 400) * 0.00003, 46.9997 + ((k * 61) % 400) * 0.000005);
+      let [least, height] = [Infinity, 0];
+      for (const points of lines)
+        for (let i = 1; i < points.length; i++) {
+          const [a, b] = [points[i - 1], points[i]].map(([lng, lat]) => at(lng, lat));
+          const { d, t } = closest([x, y], [...a], [...b]);
+          if (d < least) [least, height] = [d, points[i - 1][2] + (points[i][2] - points[i - 1][2]) * t];
+        }
+      expect(heights.at(x, y)).toBeCloseTo(height, 6);
+    }
   });
 });
 

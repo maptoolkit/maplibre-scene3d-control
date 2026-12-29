@@ -1,5 +1,4 @@
 import type { GeoJSONSource, Map as MaplibreMap, SymbolLayerSpecification } from "maplibre-gl";
-import { closest, Grid } from "./bridges/network";
 import { MercatorCoordinate } from "./mercator";
 import { LABEL_HEIGHT, LABEL_KIND, type DeckLabels } from "./bridges/labels";
 import { NAME_FIRST, NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, type NameSort } from "./names";
@@ -103,11 +102,11 @@ export function liftSymbols(map: MaplibreMap, { source, isBuried, heightAt }: Li
   /** While a layer of the source is drawn all tiles are of it. */
   let drawing = false;
   /** When symbols are placed only the ids of the tiles tell. They belong to one source all their life. */
-  const known = new WeakSet<TileID>();
+  const known = new WeakMap<TileID, boolean>();
   const isOurs = (tile: TileID) => {
-    if (drawing || known.has(tile)) return true;
-    const is = inner.style?.tileManagers?.[source]?.getTileByID?.(tile.key)?.tileID === tile;
-    if (is) known.add(tile);
+    if (drawing) return true;
+    let is = known.get(tile);
+    if (is === undefined) known.set(tile, (is = inner.style?.tileManagers?.[source]?.getTileByID?.(tile.key)?.tileID === tile));
     return is;
   };
   const watch = () => {
@@ -130,7 +129,8 @@ export function liftSymbols(map: MaplibreMap, { source, isBuried, heightAt }: Li
 
   let far: { gl: WebGL2RenderingContext; texture: WebGLTexture } | undefined;
   const farthest = (gl: WebGL2RenderingContext) => {
-    if (far?.gl === gl && gl.isTexture(far.texture)) return far.texture;
+    // With a new context MapLibre has a new painter. To ask for it (`isTexture`) would wait for the graphics card in every frame.
+    if (far?.gl === gl) return far.texture;
     const texture = gl.createTexture()!;
     const bound = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -175,45 +175,117 @@ export function liftSymbols(map: MaplibreMap, { source, isBuried, heightAt }: Li
   };
 }
 
-/** Size of the cells (mercator) in which {@link LineHeights} looks for a line: about 200 m. */
-const HEIGHTS_CELL = 5e-6;
+/** So far away (mercator) {@link LineHeights} looks for a line: about 200 m. */
+const HEIGHTS_FAR = 5e-6;
+/** Size of the cells (mercator) for which it keeps what may be closest: about 20 m. */
+const HEIGHTS_CELL = 5e-7;
 
-/** The heights along the lines of the symbols. */
+/** A line in mercator: x, y and height (m) of its points, one after the other. */
+type Flat = Float64Array;
+
+/** The heights along the lines of the symbols. MapLibre asks for them for every symbol in every frame, at the same few places. */
 export class LineHeights {
-  private readonly segments = new Grid<{ a: number[]; b: number[] }>(HEIGHTS_CELL);
+  /** All of them, with the box (degrees) around each. In mercator once somebody asks nearby. */
+  private readonly lines: { points: number[][]; west: number; south: number; east: number; north: number; flat?: Flat }[] = [];
+  /** By cell the stretches that may be closest to a point in it, each from a to b: ax, ay, height, bx, by, height. */
+  private readonly cells = new Map<number, number[]>();
+  /** The same by cells of {@link HEIGHTS_FAR}, with all that lies around. */
+  private readonly wide = new Map<number, number[]>();
 
   constructor({ features }: DeckLabels) {
-    const seen = new Set<string>();
     for (const { geometry } of features) {
       if (geometry.type !== "LineString") continue;
-      const points = geometry.coordinates.map(([lng, lat, height]) => {
-        const { x, y } = MercatorCoordinate.fromLngLat({ lng, lat });
-        return [x, y, height];
-      });
-      for (let i = 1; i < points.length; i++) {
-        // The same stretch comes for several zooms.
-        const key = `${geometry.coordinates[i - 1].join()}|${geometry.coordinates[i].join()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const [a, b] = [points[i - 1], points[i]];
-        const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / HEIGHTS_CELL));
-        const on = (k: number) => a.map((v, j) => v + ((b[j] - v) * k) / n);
-        for (let k = 0; k < n; k++) {
-          const [p, q] = [on(k), on(k + 1)];
-          this.segments.add((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, { a: p, b: q });
-        }
+      let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const [lng, lat] of geometry.coordinates) {
+        if (lng < west) west = lng;
+        if (lng > east) east = lng;
+        if (lat < south) south = lat;
+        if (lat > north) north = lat;
       }
+      this.lines.push({ points: geometry.coordinates, west, south, east, north });
     }
   }
 
   at(x: number, y: number): number | undefined {
-    let [least, height]: [number, number | undefined] = [Infinity, undefined];
-    for (const { a, b } of this.segments.near(x, y)) {
-      const { d, t } = closest([x, y], [a[0], a[1]], [b[0], b[1]]);
-      if (d < least) [least, height] = [d, a[2] + (b[2] - a[2]) * t];
+    const [column, row] = [Math.floor(x / HEIGHTS_CELL), Math.floor(y / HEIGHTS_CELL)];
+    const key = column * 0x4000000 + row;
+    let near = this.cells.get(key);
+    if (!near) this.cells.set(key, (near = this.near((column + 0.5) * HEIGHTS_CELL, (row + 0.5) * HEIGHTS_CELL)));
+    let least = Infinity;
+    let height: number | undefined;
+    for (let i = 0; i < near.length; i += 6) {
+      const d = squareTo(x, y, near, i);
+      if (d >= least) continue;
+      least = d;
+      height = near[i + 2] + (near[i + 5] - near[i + 2]) * fractionOf(x, y, near, i);
     }
     return height;
   }
+
+  /** The stretches that may be closest to a point of the cell around x, y. */
+  private near(x: number, y: number): number[] {
+    const around = this.around(x, y);
+    const distances: number[] = [];
+    let least = HEIGHTS_FAR ** 2;
+    for (let i = 0; i < around.length; i += 6) {
+      const d = squareTo(x, y, around, i);
+      distances.push(d);
+      if (d < least) least = d;
+    }
+    // From a point of the cell to a line it is half a diagonal more or less than from the middle.
+    const most = (Math.sqrt(least) + HEIGHTS_CELL * Math.SQRT2) ** 2;
+    return around.filter((_, i) => distances[Math.floor(i / 6)] <= most);
+  }
+
+  /** The stretches within {@link HEIGHTS_FAR} and a cell of x, y, and some more. */
+  private around(x: number, y: number): number[] {
+    const [column, row] = [Math.floor(x / HEIGHTS_FAR), Math.floor(y / HEIGHTS_FAR)];
+    const key = column * 0x4000000 + row;
+    let around = this.wide.get(key);
+    if (around) return around;
+    this.wide.set(key, (around = []));
+    const { lng: west, lat: north } = new MercatorCoordinate((column - 1.2) * HEIGHTS_FAR, (row - 1.2) * HEIGHTS_FAR).toLngLat();
+    const { lng: east, lat: south } = new MercatorCoordinate((column + 2.2) * HEIGHTS_FAR, (row + 2.2) * HEIGHTS_FAR).toLngLat();
+    const [middleX, middleY] = [(column + 0.5) * HEIGHTS_FAR, (row + 0.5) * HEIGHTS_FAR];
+    const seen = new Set<string>();
+    for (const line of this.lines) {
+      if (line.west > east || line.east < west || line.south > north || line.north < south) continue;
+      const flat = (line.flat ??= flatOf(line.points));
+      for (let i = 0; i + 3 < flat.length; i += 3) {
+        if (squareTo(middleX, middleY, flat, i) > (2 * HEIGHTS_FAR) ** 2) continue;
+        // The same one comes for several zooms.
+        const id = `${flat[i]}|${flat[i + 1]}|${flat[i + 3]}|${flat[i + 4]}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        for (let k = i; k < i + 6; k++) around.push(flat[k]);
+      }
+    }
+    return around;
+  }
+}
+
+/** The square of the distance from x, y to the stretch at i, see {@link LineHeights}. */
+function squareTo(x: number, y: number, of: ArrayLike<number>, i: number): number {
+  const t = fractionOf(x, y, of, i);
+  const [ex, ey] = [of[i] + t * (of[i + 3] - of[i]) - x, of[i + 1] + t * (of[i + 4] - of[i + 1]) - y];
+  return ex * ex + ey * ey;
+}
+
+/** Where on the stretch at i the point closest to x, y is. */
+function fractionOf(x: number, y: number, of: ArrayLike<number>, i: number): number {
+  const dx = of[i + 3] - of[i];
+  const dy = of[i + 4] - of[i + 1];
+  const l2 = dx * dx + dy * dy;
+  return l2 ? Math.max(0, Math.min(1, ((x - of[i]) * dx + (y - of[i + 1]) * dy) / l2)) : 0;
+}
+
+function flatOf(points: number[][]): Flat {
+  const flat = new Float64Array(points.length * 3);
+  for (const [n, [lng, lat, height]] of points.entries()) {
+    const { x, y } = MercatorCoordinate.fromLngLat({ lng, lat });
+    flat.set([x, y, height], n * 3);
+  }
+  return flat;
 }
 
 /** The symbols of tunnels, far bridges and lifts at the height of their lines: copies of the style's layers, each right above its own. */
