@@ -122,17 +122,14 @@ export const LIFT_COLORS: Record<LiftPart, string> = {
   chair: "hsl(225, 10%, 38%)",
 };
 
-/** The lifts of these kinds in tiles from `tileZoom` on; the layer builds them and the style's lines leave them out. */
-export function liftFilter(kinds: readonly LiftKind[], tileZoom: number): FilterSpecification {
-  return [
-    "all",
-    [">=", ["zoom"], tileZoom],
-    ["==", ["get", "type"], "aerialway"],
-    ["in", ["get", "subtype"], ["literal", kinds]],
-  ] as unknown as FilterSpecification;
+/** The lifts of these kinds; the layer builds them and the style's lines leave them out. */
+export function liftFilter(kinds: readonly LiftKind[]): FilterSpecification {
+  return ["all", ["==", ["get", "type"], "aerialway"], ["in", ["get", "subtype"], ["literal", kinds]]] as unknown as FilterSpecification;
 }
 
 /** A line of a lift as one tile holds it. */
 export interface LiftPiece extends Piece, Look {
   kind: LiftKind;
+  /** Only in a coarser tile, from where a lift is no more than a line: how far off (m) the tile's points are. */
+  coarse?: number;
 }

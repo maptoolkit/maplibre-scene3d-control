@@ -260,7 +260,7 @@ export interface Ribbon {
   reach?: number;
   /** On a deck that is as wide as the lines: only shadows and glows are left out. */
   whole?: boolean;
-  /** How much farther away (m) its depth is than its place: under the ground, where the terrain is too coarse to tell. */
+  /** How much farther away (m) its depth is than its place: under the ground, where the terrain is too coarse to tell. A line that is `facing` can only be nearer. */
   farther?: number;
   /** Turned to the viewer all along, not lying flat: a line in the air, which would vanish when seen from the side. */
   facing?: boolean;
@@ -368,7 +368,7 @@ export function* ribbonSteps(ribbons: Ribbon[], lines: StyleLines): Steps<Float3
         out[n++] = p.at;
         out[n++] = s;
         out[n++] = line;
-        out[n++] = facing ? -1 : reach;
+        out[n++] = facing ? farther - 1 : reach;
         out[n++] = facing ? rises[r][j] : farther;
         out[n++] = whole ? 1 : 0;
       }

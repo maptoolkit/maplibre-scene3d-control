@@ -168,7 +168,7 @@ export interface Scene3dManifest {
     models?: boolean;
     /** The kinds to build, values of the tiles' `subtype`; all but the drag lifts when missing, which the styles only show with the pistes. */
     types?: LiftKind[];
-    /** Zoom of the tiles (not of the map) from which on their lifts are built (default 14). */
+    /** Zoom of the tiles (not of the map) from which on their lifts are built (default 14); in coarser ones they are only lines over the terrain. */
     tile_zoom?: number;
     /** CSS colours that replace the defaults. */
     colors?: Partial<Record<LiftPart, string>>;
@@ -906,7 +906,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     }
     if (lifts_3d) {
       const options = liftsOf(scene);
-      this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds, options.tileZoom), () => {
+      this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds), () => {
         return new LiftLayer(
           this.remoteFor("lifts", { id: `${prefix}lifts_3d`, ...options, lines: this.linesOf(options), models: lifts_3d.models, colors: lifts_3d.colors }),
         );

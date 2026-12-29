@@ -9,7 +9,7 @@ const GLOBE_DEPTH = 0.04;
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec4 a_line; // to the side (2), along, side
-in vec4 a_look; // row of the table, reach on a deck (0: none, -1: turned to the viewer), rise per metre of these, else how much farther (m) the depth is, 1 on a deck as wide as the lines
+in vec4 a_look; // row of the table, reach on a deck (0: none, below 0: turned to the viewer, -1 and as much less as its depth is nearer (m)), rise per metre of these, else how much farther (m) the depth is, 1 on a deck as wide as the lines
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec3 u_through; // how much nearer the depth is, what turns that into depth, and how long a metre is
@@ -48,7 +48,7 @@ void main() {
     if (size > 0.0) gl_Position.xy += vec2(-along.y, along.x) / size * (v_at.y - v_shape.w) * metre;
   } else gl_Position = project(at + vec4(side * widthOf(at.xy), 0.0, 0.0), v_horizon);
   // The place on the screen stays, only the depth is that of a point nearer to the camera, or farther away.
-  float farther = v_reach < 0.0 ? 0.0 : a_look.z * u_through.z;
+  float farther = (v_reach < 0.0 ? v_reach + 1.0 : a_look.z) * u_through.z;
   float nearer = min(u_through.x - farther + u_transition * ${GLOBE_DEPTH} * gl_Position.w, max(gl_Position.w, 0.0) * 0.5);
   if (nearer != 0.0 && gl_Position.w > 0.0) gl_Position.z += u_through.y * nearer / (gl_Position.w - nearer);
 }`;
