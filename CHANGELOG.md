@@ -1,5 +1,17 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.18.0
+
+### Minor Changes
+
+- 74d3621: Bridges, tunnels and aerial lifts are built in a Web Worker: the map no longer stutters while they are, above all on phones. What is drawn stays the same. Where the page allows no worker, or with the new option `worker: false`, the control builds them on the map's thread as before. The models take less than half the memory on the graphics card.
+- 8b42c57: Long tunnels lie below the terrain and long bridges above it at small zooms as well, no longer only from zoom 14 on. Below map zoom 14 bridges are the style's lines at the height of the bridge, without decks, piers and parapets, which are built from zoom 14 on (`tile_zoom`); those of motorways, trunk and primary roads and railways began at zoom 13 before. On a map with `projection: "globe"` both begin at zoom 12.
+
+### Patch Changes
+
+- Bundles @maptoolkit/maplibre-3d-layers 0.9.1.
+- bce5962: While the map moves, the ground is drawn anew about half as often. With terrain, MapLibre keeps the ground as textures and draws them anew for every tile of any source: also for the 3D buildings and the names on the decks, which are not on the ground, and for each tile of the lines around the ends of bridges. The first no longer count, and the lines are renewed once, when all of them are there.
+
 ## 0.17.0
 
 ### Minor Changes
