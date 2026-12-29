@@ -27,7 +27,16 @@ export interface NameCourse {
   zoom: number;
   /** With the heights (m) of the line as they are drawn. */
   points: { x: number; y: number; height: number }[];
+  /** How far (m) it gets from the ground, if that matters. */
+  apart?: number;
 }
+
+/** For the layers that draw what the ground keeps: some of it has zooms. */
+export const NAME_ZOOMS = [
+  "all",
+  [">=", ["zoom"], ["coalesce", ["get", NAME_FROM], 0]],
+  ["<", ["zoom"], ["coalesce", ["get", NAME_TO], 99]],
+] as unknown as FilterSpecification;
 
 /** What it asks the tiles for. */
 export interface NameTiles {
@@ -44,8 +53,15 @@ const NAMES_EXACT_ZOOM = 15;
 /** There a name has the course of its road up to this distance (m); in coarser tiles up to this one (units of the tile): names are simplified more than the roads. */
 const ON_LINE_M = 2.5;
 const NAME_UNITS = 15;
-/** The name of a street goes on along the ground over a passage shorter than this (m), and so little a name needs of a line to be that of it. */
-const LEAST_M = 100;
+/**
+ * A name of the ground need not end over a passage that is shorter than this (m) and closer to the ground than the second
+ * one (m), as long as that is only a few pixels: up to this zoom. The third (m) is never more than that.
+ */
+const LONG_M = 100;
+const DEEP_M = 12;
+const FLAT_M = 1.5;
+const SHORT_ZOOM = 15;
+/** So little (m) a name needs of a line to be that of it. */
 const LEAST_ON_M = 20;
 /** Size (m) of the cells in which it looks for the lines, at {@link EXACT_ZOOM}. */
 const CELL_M = 24;
@@ -104,14 +120,20 @@ class Digest {
 /** A feature in its tile. */
 const keyOf = ({ id, tile }: TileFeature) => `${id}@${tile?.z}/${tile?.x}/${tile?.y}`;
 
+/** What the ground keeps of a feature, and what up to {@link SHORT_ZOOM} if that is something else. */
+interface Rest {
+  all: number[][][];
+  early?: number[][][];
+}
+
 interface Taken {
   /** In mercator. */
-  spans: { type: string; zoom: number; line: Point[] }[];
+  spans: { type: string; zoom: number; short: boolean; line: Point[] }[];
   labels: DeckLabels["features"];
   /** Of the labels. */
   digest: Digest;
   /** What the ground keeps of the features (see {@link keyOf}) that run along the lines. */
-  rests: Map<string, number[][][]>;
+  rests: Map<string, Rest>;
   /** By text and zoom, in the middle of which stretches there are symbols already. */
   places: Map<string, Point[]>;
 }
@@ -162,11 +184,23 @@ export class Names {
 
   /** Works out the symbols of a layer's lines after a build; `roads` are lines of the tiles that carry arrows. */
   *build(layer: string, sort: NameSort, all: NameCourse[], roads: LabelLine[], scope: Scope, tiles: NameTiles): Steps<void> {
-    const courses = all.filter(
-      ({ points }) => points.every(({ height }) => height > UNKNOWN_M) && (sort === "lifts" || lengthOf(points.map(({ x, y }) => [x, y])) >= LEAST_M),
-    );
+    const shorts = new Set<NameCourse>();
+    const courses = all.filter((course) => {
+      const { points, zoom, apart = Infinity } = course;
+      if (!points.every(({ height }) => height > UNKNOWN_M)) return false;
+      if (apart >= DEEP_M || lengthOf(points.map(({ x, y }) => [x, y])) >= LONG_M) return true;
+      // Coarser tiles are only seen from farther away.
+      if (apart < FLAT_M || zoom < EXACT_ZOOM) return false;
+      shorts.add(course);
+      return true;
+    });
     const taken: Taken = {
-      spans: courses.map(({ type, zoom, points }) => ({ type, zoom: Math.min(zoom, EXACT_ZOOM), line: points.map(({ x, y }) => scope.toMercator([x, y])) })),
+      spans: courses.map((course) => ({
+        type: course.type,
+        zoom: Math.min(course.zoom, EXACT_ZOOM),
+        short: shorts.has(course),
+        line: course.points.map(({ x, y }) => scope.toMercator([x, y])),
+      })),
       labels: [],
       digest: new Digest(),
       rests: new Map(),
@@ -187,7 +221,7 @@ export class Names {
       const lines = tiles.cut(feature).map(({ points }) => points);
       const rests = lines.map((points) => without(feature, points));
       if (!lines.some((points, i) => rests[i][0] !== points && lengthOf(points) - rests[i].reduce((sum, p) => sum + lengthOf(p), 0) > LEAST_ON_M)) continue;
-      taken.rests.set(keyOf(feature), this.toCoordinates(rests.flat(), scope));
+      taken.rests.set(keyOf(feature), this.restOf(feature, lines, without, scope, shorts.size > 0));
       if (this.hidden.size > HIDDEN_MAX) this.hidden.clear();
       this.hidden.add(id);
       const { name, ref } = properties;
@@ -200,7 +234,7 @@ export class Names {
       const lines = near.map(({ line }) => line);
       const coarsest = zoom < EXACT_ZOOM ? zoom : near.reduce((least, f) => Math.min(least, f.zoom), NAMES_EXACT_ZOOM);
       const own = courses.filter((c) => Math.min(c.zoom, EXACT_ZOOM) === zoom);
-      yield* this.label(sort, own, lines, zoom, this.off(coarsest, tiles.tileM), scope, taken);
+      yield* this.label(sort, own, shorts, lines, zoom, this.off(coarsest, tiles.tileM), scope, taken);
       yield;
     }
   }
@@ -208,6 +242,7 @@ export class Names {
   private *label(
     sort: NameSort,
     courses: NameCourse[],
+    shorts: Set<NameCourse>,
     lines: LabelLine[],
     zoom: number,
     off: number,
@@ -240,7 +275,9 @@ export class Names {
     }
     yield;
 
-    for (const [n, { type, points }] of courses.entries()) {
+    for (const [n, course] of courses.entries()) {
+      const { type, points } = course;
+      const soonest = shorts.has(course) ? SHORT_ZOOM : 0;
       if (n % AT_ONCE === AT_ONCE - 1) yield;
       const stations = dense(points, cell);
       let i = 1;
@@ -294,14 +331,14 @@ export class Names {
         // its feature, and it takes no care that names and shields keep out of each other's way.
         const middle = (start + end) / 2;
         if (line.name) {
-          const least = zoomFor(length, NAME_PX);
+          const least = Math.max(soonest, zoomFor(length, NAME_PX));
           for (let z = least; z <= densest; z++) {
             const aside = Math.min(metres(NAME_ASIDE_PX, z), (length - metres(NAME_PX, z)) / 2);
             spread("name", z, z === least, middle, metres(NAME_REACH_PX, z), [0, aside, -aside]);
           }
         }
         if (line.symbols) {
-          const least = zoomFor(length, ICON_PX);
+          const least = Math.max(soonest, zoomFor(length, ICON_PX));
           for (let z = least; z <= densest; z++) {
             const step = metres(SPACING_PX, z);
             spread("icon", z, z === least, length > step ? middle + step / 2 : start + length * ICON_AT, metres(ICON_REACH_PX, z));
@@ -316,15 +353,16 @@ export class Names {
     const known = new Map<string, ReturnType<typeof cutter>>();
     const groups = new Map<string, Taken["spans"]>();
     for (const span of spans) {
-      const key = `${span.type}|${span.zoom}`;
+      const key = `${span.type}|${span.zoom}|${+span.short}`;
       const group = groups.get(key);
       if (group) group.push(span);
       else groups.set(key, [span]);
     }
-    return ({ properties, tile }: TileFeature, line: Point[]): Point[][] => {
+    return ({ properties, tile }: TileFeature, line: Point[], early = false): Point[][] => {
       let rest = [line];
       for (const [key, group] of groups) {
-        const [{ type, zoom }] = group;
+        const [{ type, zoom, short }] = group;
+        if (short && early) continue;
         if (properties?.type !== undefined && properties.type !== type) continue;
         const coarser = Math.min(zoom < EXACT_ZOOM ? zoom : NAMES_EXACT_ZOOM, tile?.z ?? NAMES_EXACT_ZOOM);
         let cut = known.get(`${key}|${coarser}`);
@@ -339,6 +377,18 @@ export class Names {
       }
       return rest;
     };
+  }
+
+  private restOf(feature: TileFeature, lines: Point[][], without: ReturnType<Names["cutters"]>, scope: Scope, hasShort: boolean): Rest {
+    const rest = (early: boolean) =>
+      this.toCoordinates(
+        lines.flatMap((points) => without(feature, points, early)),
+        scope,
+      );
+    const all = rest(false);
+    if (!hasShort) return { all };
+    const early = rest(true);
+    return JSON.stringify(all) === JSON.stringify(early) ? { all } : { all, early };
   }
 
   private toCoordinates(lines: Point[][], { toLngLat }: Scope) {
@@ -369,23 +419,33 @@ export class Names {
     };
     features.forEach((feature, i) => {
       const cuts = now.filter(({ rests }) => rests.has(keys[i]));
-      let coordinates = cuts[0]?.rests.get(keys[i]);
-      if (cuts.length !== 1) {
+      let rest = cuts[0]?.rests.get(keys[i]);
+      if (!rest || cuts.length > 1) {
         // Of a tile that has come since the build, or along lines of several layers.
-        const cutAll = (without ??= this.cutters(
+        without ??= this.cutters(
           now.flatMap(({ spans }) => spans),
           scope,
           tiles,
-        ));
-        coordinates = this.toCoordinates(
-          tiles.cut(feature).flatMap(({ points }) => cutAll(feature, points)),
+        );
+        const lines = tiles.cut(feature).map(({ points }) => points);
+        rest = this.restOf(
+          feature,
+          lines,
+          without,
           scope,
+          now.some(({ spans }) => spans.some(({ short }) => short)),
         );
       }
       digest.text(keys[i]);
-      for (const line of coordinates!) for (const point of line) for (const v of point) digest.number(v);
-      if (coordinates!.length)
-        cut.features.push({ type: "Feature", properties: cut.properties[i], geometry: { type: "MultiLineString", coordinates: coordinates! } });
+      const { all, early } = rest;
+      const add = (coordinates: number[][][], band?: Record<string, number>) => {
+        digest.number(coordinates.length);
+        for (const line of coordinates) for (const point of line) for (const v of point) digest.number(v);
+        if (coordinates.length)
+          cut.features.push({ type: "Feature", properties: { ...cut.properties[i], ...band }, geometry: { type: "MultiLineString", coordinates } });
+      };
+      if (early) add(early, { [NAME_TO]: SHORT_ZOOM });
+      add(all, early && { [NAME_FROM]: SHORT_ZOOM });
     });
     const { value } = digest;
     if (value === this.lastCut) return;

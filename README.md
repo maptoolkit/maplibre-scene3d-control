@@ -288,7 +288,7 @@ MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A sc
 With terrain, MapLibre puts the symbols along a line onto the ground, even if the line runs through the mountain below. The names, shields and arrows of tunnels, of bridges without decks and of lifts therefore sit on their lines instead: at the same height, on the flat map and on a globe, those of tunnels visible through the ground. The road on both sides keeps its own, and so do streets above a tunnel.
 
 - The control copies the style's symbol layers with a `symbol-placement` along lines (source layers `road` and `road_label`) into `scene3d-line_labels:<tunnels|bridges|lifts>:<layer id>`, and the ground's part of names that go on beyond a tunnel into `scene3d-ground_names:<layer id>`. The names in the tiles get invisible by a feature state (`text-opacity`, `icon-opacity`).
-- Over a tunnel or a bridge shorter than 100 m they stay on the ground.
+- Below map zoom 15 they stay on the ground over tunnels and bridges that are shorter than 100 m and less than 12 m from the ground: that is a few pixels there, and a street's name need not end at every underpass.
 - MapLibre GL JS ≥ 6.6 is needed. Text along lines knows no height there, so the control answers `terrain.getElevation` for its own tiles, and it blends the projection of such text between zoom 11 and 12 on a globe, where MapLibre has all names along lines beside their roads and rivers once there is terrain. If a version of MapLibre has these inner parts no more, the names are on the ground.
 
 ### Lines without models
