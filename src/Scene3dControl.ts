@@ -143,8 +143,9 @@ export interface Scene3dManifest {
     /** The kinds to build, values of the tiles' `type`; all the control knows when missing. */
     types?: BridgeKind[];
     /**
-     * Zoom of the tiles (not of the map) from which on their bridges are built (default 14); motorways, trunk and primary
-     * roads and railways one zoom earlier, so that long bridges do not end in the distance.
+     * Zoom of the map and of its tiles from which on bridges have decks and piers (default 14). In coarser tiles the
+     * larger roads and railways are the style's own lines at the height of the bridge; the first of them have a deck one
+     * zoom earlier in the distance of a tilted map.
      */
     tile_zoom?: number;
     /**
@@ -183,7 +184,7 @@ export interface Scene3dManifest {
     models?: boolean;
     /** The kinds to build, values of the tiles' `type`; all when missing. Paths, stairs and service roads only where the terrain rises over them. */
     types?: TunnelKind[];
-    /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14). */
+    /** Zoom of the tiles (not of the map) from which on their tunnels are built (default 14); the long ones of larger roads and railways are in coarser tiles, too. */
     tile_zoom?: number;
     /** Opacity of the lines on top of the style's own (default 1); `0` leaves only the portals. */
     opacity?: number;
@@ -314,6 +315,8 @@ function liftsOf(scene: Scene3dManifest) {
   const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
 }
+/** From this zoom on MapLibre draws the globe as a flat map. */
+const GLOBE_ZOOM = 12;
 /** `tunnels_3d` with its defaults. */
 function tunnelsOf(scene: Scene3dManifest) {
   const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = TUNNEL_KINDS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
@@ -390,7 +393,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private building = false;
   private generation = 0;
   private warned = new Set<string>();
-  /** Whether the long bridges are built from the coarser tiles of the distance as well, see syncFar. */
+  /** Whether the long bridges and tunnels are built from the coarser tiles as well, see syncFar. */
   private far = true;
   /** The bridges and lifts, and which of the style's lines each of them replaces. */
   private terrainLayers: { layer: BridgeLayer | LiftLayer | TunnelLayer | LandmarkLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] =
@@ -477,6 +480,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     map.on("styledata", this.onStyleData);
     map.on("pitch", this.syncPitch);
     map.on("zoomend", this.onZoom);
+    map.on("projectiontransition", this.syncFar);
     map.on("terrain", this.onTerrain);
     map.on("sourcedata", this.onSourceData);
     // Added to a map whose style has already loaded: no style.load will come for it.
@@ -492,6 +496,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     map.off("styledata", this.onStyleData);
     map.off("pitch", this.syncPitch);
     map.off("zoomend", this.onZoom);
+    map.off("projectiontransition", this.syncFar);
     map.off("terrain", this.onTerrain);
     map.off("sourcedata", this.onSourceData);
     this.remote?.destroy();
@@ -628,22 +633,35 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.loadCustom(this.scene, this.generation);
   };
 
-  /**
-   * Long bridges go on in the coarser tiles of the distance, but not in a map that shows a whole city in such tiles: there
-   * they would be many, and too small to see their height.
-   */
-  private syncFar() {
-    if (!this.map || !this.scene?.bridges_3d || !this.styleReady()) return;
-    const { kinds, tileZoom } = bridgesOf(this.scene);
-    const far = this.map.getZoom() >= farZoom(tileZoom);
+  /** On a globe nothing leaves the ground: only from zoom 12 on it is flat, as our layers draw. */
+  private isFar() {
+    const type = this.map!.getProjection?.()?.type;
+    return !type || type === "mercator" || this.map!.getZoom() >= GLOBE_ZOOM;
+  }
+
+  private syncFar = () => {
+    if (!this.map || !(this.scene?.bridges_3d || this.scene?.tunnels_3d) || !this.styleReady()) return;
+    const far = this.isFar();
     if (far === this.far) return;
     this.far = far;
-    const bridges = this.terrainLayers.find(({ layer }) => layer instanceof BridgeLayer);
-    if (!bridges) return;
-    bridges.filter = bridgeFilter(kinds, tileZoom, far);
+    const { kinds, tileZoom } = bridgesOf(this.scene);
+    for (const entry of this.terrainLayers) {
+      if (entry.layer instanceof BridgeLayer) entry.filter = bridgeFilter(kinds, tileZoom, far);
+      if (entry.layer instanceof TunnelLayer) entry.filter = this.tunnelFilter(this.scene);
+    }
     if (!this.map.getTerrain()) return;
     this.showLines();
     this.leaveOutLines();
+  };
+
+  /** Whether the others leave the ground depends on the terrain: the style keeps their lines, see Takeover. */
+  private tunnelFilter(scene: Scene3dManifest) {
+    const { kinds, tileZoom } = tunnelsOf(scene);
+    return tunnelFilter(
+      kinds.filter((k) => !isCoveredKind(k)),
+      tileZoom,
+      this.far,
+    );
   }
 
   /** `["global-state", "pitch"]` for the scene's opacity fades. Whole degrees: each change is a style update. */
@@ -861,7 +879,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   private addTerrainLayers(scene: Scene3dManifest) {
     const { bridges_3d, lifts_3d, tunnels_3d } = scene;
-    this.far = this.map!.getZoom() >= farZoom(bridgesOf(scene).tileZoom);
+    this.far = this.isFar();
     const prefix = this.options.idPrefix;
     // The same for bridges and tunnels, unless they come from different roads: the ground is that of the bridges then.
     const roads = bridges_3d || !tunnels_3d ? (bridges_3d || drawsLandmarks(scene) ? bridgesOf(scene) : undefined) : tunnelsOf(scene);
@@ -877,15 +895,14 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     if (tunnels_3d) {
       const options = tunnelsOf(scene);
       const { opacity, colors } = tunnels_3d;
-      // Whether the others leave the ground depends on the terrain: the style keeps their lines, see Takeover.
-      const ownKinds = options.kinds.filter((k) => !isCoveredKind(k));
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
-      this.addTerrainLayer(position, options, "tunnels", tunnelFilter(ownKinds, options.tileZoom), () => {
+      this.addTerrainLayer(position, options, "tunnels", this.tunnelFilter(scene), () => {
         return new TunnelLayer(
           this.remoteFor("tunnels", {
             id: `${prefix}tunnels_3d`,
             ...options,
+            far: () => this.far,
             lines: this.linesOf(options),
             takeover: takeoverOf(options),
             models: tunnels_3d.models,
@@ -1107,7 +1124,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       // The outline of a bridge from above: without the road on it, a pale strip at the bottom of the valley.
       const bridges = this.terrainLayers.some((l) => l.source === source && l.sourceLayer === sourceLayer && l.layer instanceof BridgeLayer);
       if (!bridges || !JSON.stringify(layer.filter ?? null).includes('"bridge"')) return undefined;
-      return ["!", bridgeAreaFilter(bridgesOf(this.scene!).tileZoom, this.far)];
+      return ["!", bridgeAreaFilter(bridgesOf(this.scene!).tileZoom)];
     }
     const filters = this.terrainLayers
       .filter(

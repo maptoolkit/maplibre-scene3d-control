@@ -49,7 +49,7 @@ const transformOf = ({ _camera, transform }: Internals) => _camera?.transform ??
 /** Width of the border of a tile of heights. */
 export const DEM_BORDER = 2;
 /** A tile of a source is looked up in at most this many times as many tiles of heights to each side, as a power of two. */
-const FINER_MAX = 2;
+const FINER_MAX = 5;
 
 /** The places of the border in the pixels: rows first, then columns. */
 export function borderOf(stride: number): number[] {
@@ -184,21 +184,24 @@ export class ViewReader {
         return false;
       };
       const asked = new Set<string>();
+      const ask = (z: number, x: number, y: number) => {
+        const key = `${z}/${x}/${y}`;
+        if (asked.has(key)) return;
+        asked.add(key);
+        if (isCovered(z, x, y)) return;
+        if (z < otherSourceZoom) {
+          for (let i = 0; i < 4; i++) ask(z + 1, x * 2 + (i & 1), y * 2 + (i >> 1));
+          return;
+        }
+        const d = otherZoom - otherSourceZoom;
+        const dem = demOf(new Id!(otherZoom, 0, otherZoom, x * 2 ** d, y * 2 ** d));
+        if (dem) others.push([key, dem]);
+      };
       for (const { z, x, y } of tiles) {
         const finer = otherSourceZoom - z;
         if (finer > FINER_MAX) continue;
-        const n = 2 ** Math.max(0, finer);
-        for (let i = 0; i < n; i++)
-          for (let j = 0; j < n; j++) {
-            const [sx, sy] = finer >= 0 ? [x * n + i, y * n + j] : [x >> -finer, y >> -finer];
-            const key = `${otherSourceZoom}/${sx}/${sy}`;
-            if (asked.has(key)) continue;
-            asked.add(key);
-            if (isCovered(otherSourceZoom, sx, sy)) continue;
-            const d = otherZoom - otherSourceZoom;
-            const dem = demOf(new Id(otherZoom, 0, otherZoom, sx * 2 ** d, sy * 2 ** d));
-            if (dem) others.push([key, dem]);
-          }
+        const coarser = Math.max(0, -finer);
+        ask(z - coarser, x >> coarser, y >> coarser);
       }
     }
     return {

@@ -4,12 +4,13 @@ import { areaOf } from "../area";
 import { overhangs } from "../groundLines";
 import { RoadLayer, type LabelOptions, type RoadsMade, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
-import { looksAlong, type Look } from "../styleLines";
+import { bendsOf, looksAlong, sidesOf, type Look } from "../styleLines";
 import type { BridgeAreaColor } from "./deckColor";
 import { BRIDGE_PARTS, framesOf, type Course, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
 import { levelOf, type OutlinesAt } from "./groups";
+import { bridgeLineSteps } from "./lines";
 import { platformsBeside } from "./platforms";
 import { placeTowers, type KnownRun } from "./structures";
 import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
@@ -19,8 +20,12 @@ import {
   bridgeAreaFilter,
   bridgeFilter,
   DECK_PARTS,
+  deckFilter,
   farZoom,
+  hasDeck,
   kindOf,
+  longKinds,
+  ofKinds,
   partColors,
   PLATFORM_FILTER,
   STAIRS_FILTER,
@@ -30,6 +35,7 @@ import {
   type BridgeKind,
   type BridgePart,
   type BridgePiece,
+  type BridgeProfile,
   type BridgeStructure,
   type Ground,
   type Point,
@@ -50,9 +56,15 @@ const PASSAGE_FILTER = ["==", ["get", "crossing"], "tunnel"] as unknown as Filte
 const ALL_KINDS = Object.keys(BRIDGE_PROFILES) as BridgeKind[];
 /** Ways that share a point of the data are this close (m) in the tiles, which round it. */
 const SHARED_M = 0.25;
+/** A bridge that is only a line lies above the terrain as it is drawn if it is no more than this many of its cells inside. */
+const ABOVE_CELLS = 1.5;
+/** ... and begins at a deck if that ends this close (m). */
+const AT_DECK_M = 20;
+/** So many of their stations are made into lines at a time. */
+const STEP_STATIONS = 6000;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
-  /** Whether the long bridges go on in tiles one zoom coarser (default yes). */
+  /** Whether the long bridges are built from coarser tiles as well (default yes). */
   far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: BridgeColors;
@@ -111,7 +123,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     this.widened.key = "";
   }
 
-  protected keyOf({ kind, structure, properties }: BridgePiece) {
+  protected keyOf({ kind, structure, properties, bare }: BridgePiece) {
+    if (bare) return `${kind}~`;
     return `${kind}${structure ?? ""}${this.step}${properties?.landmark === 1 ? this.shownKey : ""}`;
   }
 
@@ -186,8 +199,81 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   /** The ways on landmarks, also those that are no bridges in the tiles. */
   private flagged: BridgePiece[] = [];
 
+  /** Whether the map is close enough for bridges with decks and piers. Else they are only the style's lines at their height. */
+  private near = true;
+
+  protected *build(pieces: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
+    const decks = pieces.filter(({ bare }) => !bare);
+    let mesh: Float32Array = new Float32Array(0);
+    if (this.near) mesh = yield* this.buildDecks(decks, ground, scope);
+    else {
+      this.ribbons = [];
+      this.courses = [];
+      this.taken = [];
+      this.takenFrom = undefined;
+      this.built = [];
+      yield* this.label([], [], scope, this.options);
+    }
+    if (decks.length === pieces.length) return mesh;
+    yield;
+    yield* this.buildLines(
+      pieces.filter(({ bare }) => bare),
+      ground,
+      scope,
+    );
+    return mesh;
+  }
+
+  /** The bridges without decks, on top of what there is of the others. */
+  private *buildLines(pieces: BridgePiece[], ground: Ground, scope: Scope): Steps<void> {
+    const exaggeration = scope.map.getTerrain()?.exaggeration ?? 1;
+    const ends = new Grid<{ p: Point; height: number }>(AT_DECK_M);
+    for (const { points } of this.ribbons)
+      for (const { x, y, base, offset } of [points[0], points[points.length - 1]]) ends.add(x, y, { p: [x, y], height: base + offset / exaggeration });
+    const deckAt = ([x, y]: Point) => ends.near(x, y).find(({ p }) => Math.hypot(p[0] - x, p[1] - y) < AT_DECK_M)?.height;
+    const recall = this.recall(scope);
+    const atDecks = pieces.map((piece): BridgePiece => {
+      const { points, cut, open } = piece;
+      const isAt = [points[0], points[points.length - 1]].map((p, i) => !!open?.[i] || (!!cut?.[i] && deckAt(p) !== undefined));
+      return { ...piece, open: isAt as [boolean, boolean] };
+    });
+    const lines = yield* bridgeLineSteps(
+      atDecks,
+      ground,
+      (kind, x, y) => deckAt([x, y]) ?? recall(kind, x, y),
+      (zoom) => this.tileM(scope, zoom),
+    );
+    let made = 0;
+    for (const { kind, ramp, stations, looks, open } of lines) {
+      if (made > STEP_STATIONS) {
+        made = 0;
+        yield;
+      }
+      made += stations.length;
+      const zoom = Math.min(...looks.map(({ tileZoom }) => tileZoom));
+      const bends = bendsOf(stations, looks);
+      const sides = sidesOf(bends.stations);
+      this.ribbons.push({
+        points: bends.stations.map(({ x, y, at, base }, i) => ({ x, y, at, base, side: sides[i], offset: 0 })),
+        looks: bends.looks,
+        farther: -ABOVE_CELLS * this.cellM(scope, zoom),
+      });
+      const profile: BridgeProfile = BRIDGE_PROFILES[kind];
+      this.courses.push({
+        points: stations.map(({ x, y, base, ground }) => {
+          const at = scope.toMercator([x, y]);
+          return { x: at[0], y: at[1], base, offset: 0, ground };
+        }),
+        half: ((ramp && profile.ramp?.width) || profile.width) / 2,
+        track: familyOf(kind) === "track",
+        open,
+        zoom,
+      });
+    }
+  }
+
   /** In steps: a city's bridges take long enough for the map to stutter. */
-  protected *build(all: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
+  private *buildDecks(all: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const { ways: lifted, rest } = this.lift(this.flagged, ground, scope);
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
@@ -281,8 +367,27 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   /** The platforms on bridges, which are no bridges of their own. */
   private platforms: BridgePiece[] = [];
 
+  /** The bridges that are only lines: all of them in tiles far enough from the camera, and on a map that shows a larger area. */
+  private fromAfar(scope: Scope): BridgePiece[] {
+    const { kinds, tileZoom } = this.options;
+    const far = this.options.far?.() ?? true;
+    const long = far ? longKinds(kinds) : [];
+    const cut = this.cutter(scope, long.length ? (ofKinds(long) as unknown as FilterSpecification) : undefined);
+    return this.query(scope, bridgeFilter(kinds, tileZoom, far), undefined, true).flatMap((feature) => {
+      const kind = kindOf(feature.properties, kinds);
+      const look = this.lookOf(feature);
+      if (!kind || (this.near && hasDeck(kind, look.tileZoom, tileZoom))) return [];
+      return cut(feature).map((piece): BridgePiece => ({ ...piece, ...look, kind, bare: true, ramp: feature.properties?.ramp === 1 }));
+    });
+  }
+
   protected pieces(scope: Scope): BridgePiece[] {
     const { kinds, tileZoom } = this.options;
+    this.near = scope.map.getZoom() >= tileZoom;
+    if (!this.near) {
+      this.flagged = this.platforms = [];
+      return this.fromAfar(scope);
+    }
     this.step = Math.round(scope.map.getZoom() * 2) / 2;
     this.flagged = this.onLandmarks(scope);
     const cut = this.cutter(scope);
@@ -304,7 +409,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
             }))
           : [];
       });
-    const pieces = collect(bridgeFilter(kinds, tileZoom, this.options.far?.() ?? true));
+    const pieces = collect(deckFilter(kinds, tileZoom));
     this.platforms = kinds.includes("path")
       ? this.query(scope, PLATFORM_FILTER).flatMap((feature) =>
           cut(feature).map((piece): BridgePiece => ({ ...piece, kind: "path", layer: Number(feature.properties?.layer ?? 0), ...this.lookOf(feature) })),
@@ -326,7 +431,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
         }),
       );
     }
-    return pieces;
+    return [...pieces, ...this.fromAfar(scope)];
   }
 
   /** The outlines around a point. */
@@ -334,7 +439,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     const { kinds, tileZoom } = this.options;
     const areas = new Grid<{ id: string | number; layer?: number; has: (p: Point) => boolean }>(OUTLINE_CELL);
     if (kinds.length)
-      for (const { id, geometry, properties } of this.query(scope, bridgeAreaFilter(tileZoom, this.options.far?.() ?? true) as never)) {
+      for (const { id, geometry, properties } of this.query(scope, bridgeAreaFilter(tileZoom) as never)) {
         // The parts of an outline in several tiles are one by their id.
         if (id === undefined) continue;
         const polygons: number[][][][] = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];

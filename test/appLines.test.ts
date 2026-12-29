@@ -338,6 +338,23 @@ describe("AppLines", () => {
       }
     });
 
+    it("lie at the same place on a bridge of coarse tiles, which is looked at in a larger unit", async () => {
+      const far: DeckCourse = { ...DECK, points: DECK.points.map((p) => ({ ...p, offset: p.offset * 2 })), zoom: 12 };
+      const { sources, start } = setup({ layers: layers(), symbols: true, decks: [far] });
+      const [vertices] = drawnBy(await start());
+      const xs = [...vertices].filter((_, i) => i % 12 === 0);
+      expect(Math.min(...xs)).toBeCloseTo(-111.3, -1);
+      expect(Math.max(...xs)).toBeCloseTo(111.3, -1);
+      expect(Math.max(...[...vertices].filter((_, i) => i % 12 === 3))).toBeCloseTo(20, 3);
+      const { features } = sources.get("scene3d-app_symbols")!.data as unknown as {
+        features: { properties: { scene3d_height: number }; geometry: { coordinates: number[][] } }[];
+      };
+      expect(Math.max(...features.map(({ properties }) => properties.scene3d_height))).toBeCloseTo(20.1, 0);
+      const lngs = features.flatMap(({ geometry }) => geometry.coordinates.map(([lng]) => lng));
+      expect(Math.min(...lngs)).toBeGreaterThan(0.0009);
+      expect(Math.max(...lngs)).toBeLessThan(0.0031);
+    });
+
     it("go with the layer, and with the bridge", async () => {
       const { map, lines, decks, sources, settle, start } = setup({ layers: layers(), symbols: true });
       await start();

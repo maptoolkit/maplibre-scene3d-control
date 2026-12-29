@@ -47,6 +47,13 @@ const PARAPET_M = 3;
 /** The terrain has settled when it has not changed for this long (ms). */
 const SETTLE_MS = 200;
 
+/** Tiles of this zoom are exact enough to tell which deck or tunnel a line runs along ... */
+const EXACT_ZOOM = 13;
+/** ... and beside the finest there are, only those of so many zooms less matter. */
+const COARSER = 2;
+/** At that zoom a line in a tunnel may be this far (m) above the terrain that MapLibre draws, near the ends, see TunnelLayer. */
+const BELOW_M = 80;
+
 /** The property that tells the lines of several sources apart. */
 const FROM = "scene3d_from";
 
@@ -94,6 +101,10 @@ interface Line {
 /** The decks as they are on the map, in metres around a point, and what of the lines lies on them. */
 interface Frame {
   origin: MercatorCoordinate;
+  /** How many metres a "metre" of this frame is: in coarse tiles lines and tunnels are farther apart, and all that is looked at grows with that. */
+  unit: number;
+  /** Of what is in tunnels, see `Ribbon`. */
+  farther: number;
   toLocal: (p: Point) => Point;
   toLngLat: (p: Point) => number[];
   onDecks: OnDecks;
@@ -304,20 +315,26 @@ export class AppLines implements CustomLayerInterface {
 
   private frameOf(map: MaplibreMap): Frame {
     const origin = MercatorCoordinate.fromLngLat(map.getCenter());
-    const scale = origin.meterInMercatorCoordinateUnits();
+    const all = this.options.decks();
+    const finest = Math.max(...all.map(({ zoom }) => zoom ?? EXACT_ZOOM));
+    const unit = all.length ? 2 ** Math.max(0, EXACT_ZOOM - finest) : 1;
+    const scale = origin.meterInMercatorCoordinateUnits() * unit;
     const toLocal = ([x, y]: Point): Point => [(x - origin.x) / scale, (origin.y - y) / scale];
     const toLngLat = ([x, y]: Point) => new MercatorCoordinate(origin.x + x * scale, origin.y - y * scale).toLngLat().toArray();
-    const decks = this.options.decks().map((deck): DeckCourse => ({
-      ...deck,
-      points: deck.points.map((p) => {
-        const [x, y] = toLocal([p.x, p.y]);
-        return { ...p, x, y };
-      }),
-    }));
+    const decks = all
+      .filter(({ zoom = finest }) => zoom >= finest - COARSER)
+      .map((deck): DeckCourse => ({
+        ...deck,
+        half: deck.half / unit,
+        points: deck.points.map((p) => {
+          const [x, y] = toLocal([p.x, p.y]);
+          return { x, y, base: p.base / unit, offset: p.offset / unit, ground: p.ground / unit };
+        }),
+      }));
     const ways = () => this.options.ways().map((line) => line.map((p) => toLocal(toMercator(p))));
     // While the terrain still grows, what will be high up later is already on the decks.
     const onDecks = new OnDecks(decks, ways, Math.max(1, map.getTerrain()?.exaggeration ?? 1));
-    return { origin, toLocal, toLngLat, onDecks, placed: new Map() };
+    return { origin, unit, farther: all.every(({ zoom }) => zoom !== undefined) ? BELOW_M * unit : 0, toLocal, toLngLat, onDecks, placed: new Map() };
   }
 
   private placeLine({ onDecks, toLocal, placed }: Frame, line: Line): Placed | undefined {
@@ -371,9 +388,18 @@ export class AppLines implements CustomLayerInterface {
         const look = { properties: { ...feature.properties, [FROM]: id }, tileZoom, id: featureId };
         const coordinates = placed.flatMap((parts, k) => {
           if (!parts) return [lines[k]];
+          const { unit, farther } = frame;
+          const inMetres = ({ x, y, at, base, offset }: LiftedPoint): LiftedPoint => ({
+            x: x * unit,
+            y: y * unit,
+            at: at * unit,
+            base: base * unit,
+            offset: offset * unit,
+          });
           const draw = (to: Ribbon[], points: LiftedPoint[]) => {
             const sides = sidesOf(points);
-            to.push({ points: points.map((p, j) => ({ ...p, side: sides[j] })), looks: points.slice(1).map(() => look) });
+            const metres = points.map((point, j) => ({ ...inMetres(point), side: sides[j] }));
+            to.push({ points: metres, looks: points.slice(1).map(() => look), farther: to === buried ? farther : -farther / 2 });
             cuts.push([i, k, Math.round(points[0].at), Math.round(points[points.length - 1].at)]);
           };
           // The style has no arrows in the tunnels either: the map hides symbols behind the terrain.
@@ -381,11 +407,11 @@ export class AppLines implements CustomLayerInterface {
           for (const points of parts.lifted) {
             draw(ribbons, points);
             for (const { layer, step, long } of symbols)
-              for (const { points: line, height, zoom } of symbolsOn(points, step, exaggeration, long))
+              for (const { points: line, height, zoom } of symbolsOn(points.map(inMetres), step, exaggeration, long))
                 raised.push({
                   type: "Feature",
                   properties: { ...feature.properties, [FOR]: layer, [ID]: featureId, [LABEL_HEIGHT]: height, [LABEL_ZOOM]: zoom },
-                  geometry: { type: "LineString", coordinates: line.map(frame.toLngLat) },
+                  geometry: { type: "LineString", coordinates: line.map(([x, y]) => frame.toLngLat([x / unit, y / unit])) },
                 });
           }
           return parts.rest.map((part) => part.map((p) => (typeof p === "number" ? lines[k][p] : frame.toLngLat(p))));
