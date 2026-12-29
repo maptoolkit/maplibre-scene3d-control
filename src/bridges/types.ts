@@ -164,33 +164,36 @@ export const ofKinds = (kinds: readonly BridgeKind[]) => [
 
 /** The kinds of long bridges. Of them the distance shows too much for the deck to end with the finer tiles. */
 const FAR_KINDS: readonly BridgeKind[] = ["motorway", "railway", "trunk", "primary"];
-/** The zoom of the tiles from which on {@link FAR_KINDS} are built, if the other kinds are from `tileZoom` on. */
+/** The zoom of the tiles from which on {@link FAR_KINDS} have a deck, if the other kinds have one from `tileZoom` on. */
 export const farZoom = (tileZoom: number) => tileZoom - 1;
 
+/** The kinds with bridges and tunnels long enough to be seen from afar. City railways are not among them: their tunnels run under level streets. */
+const LONG_KINDS: readonly BridgeKind[] = [...FAR_KINDS, "secondary", "tertiary"];
+export const longKinds = <K extends BridgeKind>(kinds: readonly K[]): K[] => kinds.filter((k) => LONG_KINDS.includes(k));
+
 /**
- * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones from {@link farZoom} on; the layer builds them and the style's lines leave them out.
+ * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones in all tiles; the layer builds them and the style's lines leave them out.
  * Also those on the deck of a landmark (`landmark` = 1, as on the labels): the layer builds none there while the landmark shows.
  */
 export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far: boolean): FilterSpecification {
-  const long = far ? kinds.filter((k) => FAR_KINDS.includes(k)) : [];
+  const long = far ? longKinds(kinds) : [];
   const from = [">=", ["zoom"], tileZoom];
-  return [
-    "all",
-    long.length ? ["any", from, ["all", [">=", ["zoom"], farZoom(tileZoom)], ofKinds(long)]] : from,
-    ["==", ["get", "crossing"], "bridge"],
-    ofKinds(kinds),
-  ] as unknown as FilterSpecification;
+  return ["all", long.length ? ["any", from, ofKinds(long)] : from, ["==", ["get", "crossing"], "bridge"], ofKinds(kinds)] as unknown as FilterSpecification;
+}
+/** Whether a bridge of a kind has a deck in a tile of this zoom; from afar it is only a line. */
+export const hasDeck = (kind: BridgeKind, zoom: number, tileZoom: number) => zoom >= (FAR_KINDS.includes(kind) ? farZoom(tileZoom) : tileZoom);
+/** Those of {@link bridgeFilter} that have one. */
+export function deckFilter(kinds: readonly BridgeKind[], tileZoom: number): FilterSpecification {
+  const early = kinds.filter((k) => FAR_KINDS.includes(k));
+  const inTiles = ["any", [">=", ["zoom"], tileZoom], ...(early.length ? [["all", [">=", ["zoom"], farZoom(tileZoom)], ofKinds(early)]] : [])];
+  return ["all", inTiles, ["==", ["get", "crossing"], "bridge"], ofKinds(kinds)] as unknown as FilterSpecification;
 }
 
 /** Platforms on a bridge: beside its tracks they are as high as those. */
 export const PLATFORM_FILTER = ["all", ["==", ["get", "subtype"], "platform"], ["==", ["get", "crossing"], "bridge"]] as unknown as FilterSpecification;
 
-/** The outlines of bridges (`man_made=bridge`) in the same tiles: they lie on the ground, which the bridges leave. */
-export const bridgeAreaFilter = (tileZoom: number, far: boolean) => [
-  "all",
-  [">=", ["zoom"], far ? farZoom(tileZoom) : tileZoom],
-  ["==", ["get", "type"], "bridge"],
-];
+/** The outlines of bridges (`man_made=bridge`) in the tiles that have bridges with a deck: they lie on the ground, which the bridges leave. */
+export const bridgeAreaFilter = (tileZoom: number) => ["all", [">=", ["zoom"], farZoom(tileZoom)], ["==", ["get", "type"], "bridge"]];
 
 /** Those outlines that tell how the bridge is built: many bridges have it only there. */
 export const STRUCTURE_AREA_FILTER = ["all", ["==", ["get", "type"], "bridge"], ["has", "structure"]] as unknown as FilterSpecification;
@@ -239,6 +242,8 @@ export interface BridgePiece {
   /** What the tiles say of the road, and the zoom of the tile. */
   properties?: Record<string, unknown>;
   tileZoom?: number;
+  /** Whether it has no deck: the map is too far away. */
+  bare?: boolean;
   /** The height of the deck of a landmark that the start / the end joins. */
   meets?: [start: number | undefined, end: number | undefined];
   /** Of stairs in several flights: the level stretches between them. */

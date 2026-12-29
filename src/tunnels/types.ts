@@ -1,6 +1,6 @@
 import type { FilterSpecification } from "maplibre-gl";
 import type { Look } from "../styleLines";
-import { BRIDGE_PROFILES, kindOf, ofKinds, type BridgeKind, type Point } from "../bridges/types";
+import { BRIDGE_PROFILES, kindOf, longKinds, ofKinds, type BridgeKind, type Point } from "../bridges/types";
 
 /** The parts of a tunnel that carry a colour of their own: the portal and its dark mouth. */
 export type TunnelPart = "portal" | "mouth";
@@ -38,11 +38,20 @@ export const COVERED_KINDS: readonly TunnelKind[] = ["service", "path", "steps"]
 export const isCoveredKind = (kind: TunnelKind) => COVERED_KINDS.includes(kind);
 
 /**
- * The tunnels of these kinds in tiles from `tileZoom` on. The passage through the tower of a landmark (`landmark` = 1) is
- * none.
+ * The tunnels of these kinds in tiles from `tileZoom` on, with `far` the long ones in all tiles. The passage through the
+ * tower of a landmark (`landmark` = 1) is none.
  */
-export const tunnelFilter = (kinds: readonly TunnelKind[], tileZoom: number) =>
-  ["all", [">=", ["zoom"], tileZoom], ["==", ["get", "crossing"], "tunnel"], ["!=", ["get", "landmark"], 1], ofKinds(kinds)] as unknown as FilterSpecification;
+export function tunnelFilter(kinds: readonly TunnelKind[], tileZoom: number, far: boolean): FilterSpecification {
+  const long = far ? longKinds(kinds) : [];
+  const from = [">=", ["zoom"], tileZoom];
+  return [
+    "all",
+    long.length ? ["any", from, ofKinds(long)] : from,
+    ["==", ["get", "crossing"], "tunnel"],
+    ["!=", ["get", "landmark"], 1],
+    ofKinds(kinds),
+  ] as unknown as FilterSpecification;
+}
 
 /** The kind of a tunnel to build. Not what is inside a building or a station: its corridors and the lanes of a car park. */
 export function tunnelKindOf(properties: Record<string, unknown> | null, kinds: readonly TunnelKind[]): TunnelKind | undefined {
@@ -57,6 +66,12 @@ export const TUNNEL_COLORS: Record<TunnelPart, string> = {
   mouth: "#5d6170",
 };
 
+/** A place where tunnels end. */
+export interface TunnelNode {
+  /** There is a gap before the next one begins: that is as deep, but another line. */
+  apart?: boolean;
+}
+
 /** A tunnel line as one tile holds it. */
 export interface TunnelPiece extends Look {
   points: Point[];
@@ -65,5 +80,9 @@ export interface TunnelPiece extends Look {
   /** The OSM `layer`, below 0: how deep it lies among others. */
   layer: number;
   open?: [start: boolean, end: boolean];
+  /** Whether the start / the end was cut at the edge of a tile. */
+  cut?: [start: boolean, end: boolean];
   missing?: string;
+  /** The place of the start / the end, the same for all that end there; without it the coordinates tell. See `joinCoarse`. */
+  nodes?: [start: TunnelNode | undefined, end: TunnelNode | undefined];
 }
