@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Map as MaplibreMap } from "maplibre-gl";
-import { keepTextures } from "../src/groundTextures";
+import { keepForLabels, keepTextures } from "../src/groundTextures";
 
 describe("keepTextures", () => {
   const setup = (extra: object[] = []) => {
@@ -53,5 +53,57 @@ describe("keepTextures", () => {
     back();
     expect(map._handleTerrainDataEvent).toBe(own);
     expect(() => keepTextures({} as MaplibreMap, () => false)()).not.toThrow();
+  });
+});
+
+describe("keepForLabels", () => {
+  const setup = () => {
+    const state = {
+      revision: 3,
+      state: {},
+      stateChanges: {} as Record<string, unknown>,
+      deletedStates: {} as Record<string, unknown>,
+      coalesceChanges() {
+        if (Object.keys({ ...this.stateChanges, ...this.deletedStates }).length) this.revision++;
+        this.stateChanges = {};
+        this.deletedStates = {};
+      },
+    };
+    const manager = { _state: state, getState: () => state };
+    const layers = [
+      { id: "roads", type: "line", source: "mtk", sourceLayer: "road" },
+      { id: "names", type: "symbol", source: "mtk", sourceLayer: "road_label" },
+    ];
+    const map = {
+      style: { tileManagers: { mtk: manager } },
+      getLayersOrder: () => layers.map(({ id }) => id),
+      getLayer: (id: string) => layers.find((l) => l.id === id),
+    };
+    return { map: map as unknown as MaplibreMap, state, manager, layers };
+  };
+
+  it("hides from the ground what changes of names, and nothing else", () => {
+    const { map, state, manager } = setup();
+    keepForLabels(map, "mtk", "road_label");
+    keepForLabels(map, "mtk", "road_label");
+    const change = (key: "stateChanges" | "deletedStates", ...layers: string[]) => {
+      for (const layer of layers) state[key][layer] = {};
+      state.coalesceChanges();
+      return [state.revision, manager.getState().revision];
+    };
+    expect(change("stateChanges", "road_label")).toEqual([4, 3]);
+    expect(change("deletedStates", "road_label")).toEqual([5, 3]);
+    expect(change("stateChanges", "road")).toEqual([6, 4]);
+    expect(change("stateChanges", "road", "road_label")).toEqual([7, 5]);
+    expect(change("stateChanges")).toEqual([7, 5]);
+  });
+
+  it("does nothing where a line is drawn along the names", () => {
+    const { map, state, manager, layers } = setup();
+    layers.push({ id: "line", type: "line", source: "mtk", sourceLayer: "road_label" });
+    keepForLabels(map, "mtk", "road_label");
+    state.stateChanges.road_label = {};
+    state.coalesceChanges();
+    expect(manager.getState().revision).toBe(4);
   });
 });

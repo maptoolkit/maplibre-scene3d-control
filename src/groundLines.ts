@@ -1,6 +1,7 @@
 import type { GeoJSONSource, LineLayerSpecification, Map as MaplibreMap, MapSourceDataEvent, SymbolLayerSpecification } from "maplibre-gl";
 import { closest, Grid, type Bridge, type Station } from "./bridges/network";
 import type { Point } from "./bridges/types";
+import { keepForLabels } from "./groundTextures";
 import { isRouteLayer } from "./styleLines";
 
 /** What of a way on the ground lies this close (m) to a deck and in its direction (cosine) is the same way. */
@@ -280,6 +281,7 @@ export class GroundLines {
       map.addSource(this.id, { type: "geojson", data: { type: "FeatureCollection", features: [] }, maxzoom: 15, tolerance: 0 });
     }
     this.copyLayers();
+    keepForLabels(map, this.source, this.sourceLayer);
     const ids = new Set(wanted.ids);
     this.waiting?.();
     // All at once: with every change of a state MapLibre draws the whole ground anew.

@@ -5,7 +5,7 @@ import type { GroundCut } from "../src/groundLines";
 import { LABEL_HEIGHT, LABEL_KIND, type DeckLabels } from "../src/bridges/labels";
 import type { Scope, TileFeature } from "../src/MeshLayer";
 import { finish } from "../src/mesh";
-import { NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, Names, type NameCourse, type NameTiles } from "../src/names";
+import { NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, Names, sparse, type NameCourse, type NameTiles } from "../src/names";
 
 const PER_DEGREE = 111_195;
 /** A map at 0/0, where mercator and degrees are as good as the same: local metres, x to the east and y to the south. */
@@ -101,8 +101,10 @@ describe("Names", () => {
           expect(x).toBeLessThan(2001);
           expect(height).toBeCloseTo(100 + x / 10, 0);
         }
-        const middle = (geometry.coordinates as number[][])[(geometry.coordinates.length - 1) / 2];
-        expect(properties[LABEL_HEIGHT]).toBe(middle[2]);
+        // A straight one: its ends say it all.
+        const [first, last] = geometry.coordinates as number[][];
+        expect(geometry.coordinates).toHaveLength(2);
+        expect(properties[LABEL_HEIGHT]).toBeCloseTo((first[2] + last[2]) / 2, 0);
       }
     }
   });
@@ -176,5 +178,22 @@ describe("Names", () => {
         [3000, 0],
       ],
     ]);
+  });
+
+  it("have lines with no more points than it takes, also up and down", () => {
+    const wave = Array.from({ length: 101 }, (_, i) => ({ x: i * 5, y: i < 50 ? 0 : (i - 50) * 5, height: 100 + 5 * Math.sin(i / 10) }));
+    const few = sparse(wave);
+    expect(few.length).toBeLessThan(40);
+    expect([few[0], few[few.length - 1]]).toEqual([wave[0], wave[100]]);
+    for (const p of wave) {
+      const n = Math.max(
+        1,
+        few.findIndex((q) => q.x >= p.x),
+      );
+      const [a, b] = [few[n - 1], few[n]];
+      const t = (p.x - a.x) / (b.x - a.x);
+      expect(Math.abs(a.y + (b.y - a.y) * t - p.y)).toBeLessThan(0.3);
+      expect(Math.abs(a.height + (b.height - a.height) * t - p.height)).toBeLessThan(0.3);
+    }
   });
 });
