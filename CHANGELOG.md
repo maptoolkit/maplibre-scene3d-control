@@ -1,5 +1,16 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.19.0
+
+### Minor Changes
+
+- ae876f1: Aerial lifts leave the ground below map zoom 14 as well: from afar they are the style's own lines, over the terrain from station to station.
+- f4dc28a: On a globe (`projection: globe`) tunnels run below the terrain and bridges above it below map zoom 12 as well, as on the flat map.
+
+### Patch Changes
+
+- f4dc28a: Tunnels are visible while the heights of the terrain are still loading, instead of vanishing until then.
+
 ## 0.18.1
 
 ### Patch Changes
