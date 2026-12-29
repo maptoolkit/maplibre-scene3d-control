@@ -2,7 +2,7 @@ import type { FilterSpecification } from "maplibre-gl";
 import { WIDTHS_MAX, type Scope, type TileOptions } from "../MeshLayer";
 import { areaOf } from "../area";
 import { overhangs } from "../groundLines";
-import { RoadLayer, type LabelOptions, type Takeover } from "../RoadLayer";
+import { RoadLayer, type LabelOptions, type RoadsMade, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
 import { bendsOf, looksAlong, sidesOf, type Look } from "../styleLines";
 import type { BridgeAreaColor } from "./deckColor";
@@ -107,6 +107,14 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       if (part !== "steel" && !set[part]) colors.set(color, i * 4);
     });
     return colors;
+  }
+
+  protected made(courses: boolean): RoadsMade & { widths?: BridgeLayer["widths"] } {
+    return { ...super.made(courses), widths: this.built };
+  }
+  protected take(made: ReturnType<BridgeLayer["made"]>) {
+    super.take(made);
+    this.built = made.widths ?? [];
   }
 
   protected drawn() {

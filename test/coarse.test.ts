@@ -139,7 +139,7 @@ describe("the layer of the bridges", () => {
       map: MaplibreMap;
       gl: WebGL2RenderingContext;
       rebuild: () => Generator;
-      count: number;
+      quads: number;
       ribbons: Ribbon[];
       courses: DeckCourse[];
     };
@@ -150,8 +150,8 @@ describe("the layer of the bridges", () => {
 
   it("has decks from its zoom on, and before that only lines at the same height", () => {
     const [near, far] = [build(14, 14), build(13.9, 13)];
-    expect(near.count).toBeGreaterThan(0);
-    expect(far.count).toBe(0);
+    expect(near.quads).toBeGreaterThan(0);
+    expect(far.quads).toBe(0);
     const heightOf = ({ ribbons: [{ points }] }: typeof near) => points[points.length >> 1].base + points[points.length >> 1].offset;
     expect(far.ribbons).toHaveLength(1);
     expect(heightOf(far)).toBeCloseTo(900, 0);
@@ -162,8 +162,8 @@ describe("the layer of the bridges", () => {
   });
 
   it("goes on with lines in the coarser tiles of the distance", () => {
-    const { count, ribbons } = build(15, 11);
-    expect(count).toBe(0);
+    const { quads, ribbons } = build(15, 11);
+    expect(quads).toBe(0);
     expect(ribbons).toHaveLength(1);
   });
 });

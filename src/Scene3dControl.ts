@@ -12,12 +12,15 @@ import type {
   MapSourceDataEvent,
   SymbolLayerSpecification,
 } from "maplibre-gl";
+import type { Remote } from "./MeshLayer";
+import type { BuildKind } from "./worker/protocol";
+import BuildWorker from "./worker/worker?worker&inline";
 import { AppLines, hasAppLines } from "./appLines/AppLines";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
 import { isCoveredKind, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
 import { LandmarkLayer } from "./landmarks/LandmarkLayer";
-import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK } from "./landmarks/decks";
+import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK, type LandmarkOptions } from "./landmarks/decks";
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
@@ -25,6 +28,7 @@ import { GroundLines } from "./groundLines";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BridgeAreaColor } from "./bridges/deckColor";
+import { plain, RemoteBuilds } from "./worker/client";
 import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeColors, type BridgeKind } from "./bridges/types";
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
@@ -228,6 +232,11 @@ export interface Scene3dControlOptions {
   modelBase?: string;
   /** Loads `@maptoolkit/maplibre-3d-layers` (default a dynamic import of the package). Pass another loader for its standalone build or a CDN. */
   library?: () => Promise<Scene3dLibrary>;
+  /**
+   * Build bridges, tunnels and lifts in a Web Worker, so that the map does not stutter meanwhile (default `true`). Where
+   * the page allows no worker from a `blob:` URL the control does it on the map's own thread, as with `false`.
+   */
+  worker?: boolean;
   /** Prefix of the source and layer ids the control adds (default `"scene3d-"`). */
   idPrefix?: string;
 }
@@ -242,6 +251,7 @@ type ResolvedOptions = Required<Omit<Scene3dControlOptions, "apiKey" | "scene" |
 const DEFAULTS: Omit<ResolvedOptions, "library"> = {
   enabled: true,
   linesOverTerrain: true,
+  worker: true,
   button: false,
   minzoom: 12,
   idPrefix: "scene3d-",
@@ -407,6 +417,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** Whether the style may have changed since they were read. */
   private staleLines = new Set<string>();
   private areaColor?: BridgeAreaColor;
+  /** The worker that builds for the layers on the terrain. */
+  private remote?: RemoteBuilds;
   /** Stops waiting for the buildings source (see adjustOnceBuildingsLoad). */
   private stopWaiting?: () => void;
   /** The scene last read from the style or override (also an unsupported one), and as JSON; null for none. */
@@ -487,6 +499,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     map.off("projectiontransition", this.syncFar);
     map.off("terrain", this.onTerrain);
     map.off("sourcedata", this.onSourceData);
+    this.remote?.destroy();
+    this.remote = undefined;
     this.container?.remove();
     this.container = this.button = undefined;
     this.map = undefined;
@@ -869,6 +883,11 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const prefix = this.options.idPrefix;
     // The same for bridges and tunnels, unless they come from different roads: the ground is that of the bridges then.
     const roads = bridges_3d || !tunnels_3d ? (bridges_3d || drawsLandmarks(scene) ? bridgesOf(scene) : undefined) : tunnelsOf(scene);
+    if (this.options.worker && typeof Worker !== "undefined")
+      this.remote ??= new RemoteBuilds(this.map!, () => new BuildWorker({ name: "scene3d" }), {
+        onGround: (cut) => this.groundLines?.set(cut),
+        onLabels: this.onDeckLabels,
+      });
     const takeover = (this.takeover = roads && new Takeover((cut) => this.groundLines?.set(cut)));
     if (roads) this.groundLines = new GroundLines(this.map!, prefix, roads.source, roads.sourceLayer, () => this.lineLayersOf(roads), this.linesOf(roads));
     const takeoverOf = ({ source, sourceLayer }: { source: string; sourceLayer: string }) =>
@@ -879,42 +898,65 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
       this.addTerrainLayer(position, options, "tunnels", this.tunnelFilter(scene), () => {
-        return new TunnelLayer({
-          id: `${prefix}tunnels_3d`,
-          ...options,
-          far: () => this.far,
-          lines: this.linesOf(options),
-          takeover: takeoverOf(options),
-          models: tunnels_3d.models,
-          opacity,
-          colors,
-        });
+        return new TunnelLayer(
+          this.remoteFor("tunnels", {
+            id: `${prefix}tunnels_3d`,
+            ...options,
+            far: () => this.far,
+            lines: this.linesOf(options),
+            takeover: takeoverOf(options),
+            models: tunnels_3d.models,
+            opacity,
+            colors,
+          }),
+        );
       });
     }
     if (bridges_3d) {
       const options = bridgesOf(scene);
       this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom, this.far), () => {
-        return new BridgeLayer({
-          id: `${prefix}bridges_3d`,
-          ...options,
-          ...this.labelOptions(scene),
-          landmarks: this.landmarkOptions(scene),
-          far: () => this.far,
-          takeover: takeoverOf(options),
-          lines: this.linesOf(options),
-          models: bridges_3d.models,
-          colors: bridges_3d.colors,
-          areaColor: (this.areaColor = new BridgeAreaColor(this.map!)),
-        });
+        return new BridgeLayer(
+          this.remoteFor("bridges", {
+            id: `${prefix}bridges_3d`,
+            ...options,
+            ...this.labelOptions(scene),
+            landmarks: this.landmarkOptions(scene),
+            far: () => this.far,
+            takeover: takeoverOf(options),
+            lines: this.linesOf(options),
+            models: bridges_3d.models,
+            colors: bridges_3d.colors,
+            areaColor: (this.areaColor = new BridgeAreaColor(this.map!)),
+          }),
+        );
       });
     }
     if (lifts_3d) {
       const options = liftsOf(scene);
       this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds, options.tileZoom), () => {
-        return new LiftLayer({ id: `${prefix}lifts_3d`, ...options, lines: this.linesOf(options), models: lifts_3d.models, colors: lifts_3d.colors });
+        return new LiftLayer(
+          this.remoteFor("lifts", { id: `${prefix}lifts_3d`, ...options, lines: this.linesOf(options), models: lifts_3d.models, colors: lifts_3d.colors }),
+        );
       });
     }
     this.leaveOutLines();
+  }
+
+  /** The options of a layer that has its mesh built by the worker, if there is one. */
+  private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions; far?: () => boolean }>(
+    kind: BuildKind,
+    options: T,
+  ): T & { remote?: Remote } {
+    const { remote } = this;
+    if (!remote) return options;
+    const { id, takeover, onLabels, landmarks, far } = options;
+    remote.add(id, {
+      message: { kind, options: plain(options), takeover: !!takeover, labels: !!onLabels, landmarks: landmarks?.source },
+      far,
+      shown: landmarks?.shown,
+      decks: landmarks?.decks,
+    });
+    return { ...options, remote };
   }
 
   private labelOptions(scene: Scene3dManifest) {
@@ -965,15 +1007,17 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const map = this.map!;
     if (!landmarks || !map.getSource(source)) return;
     const bridges = this.terrainLayers.some(({ layer }) => layer instanceof BridgeLayer);
-    const layer = new LandmarkLayer({
-      id: `${this.options.idPrefix}landmark_roads`,
-      ...options,
-      ...(bridges ? {} : this.labelOptions(scene)),
-      landmarks,
-      bridges,
-      takeover: this.takeover && this.groundLines?.reads(source, sourceLayer) ? this.takeover : undefined,
-      lines: this.linesOf(options),
-    });
+    const layer = new LandmarkLayer(
+      this.remoteFor("landmarks", {
+        id: `${this.options.idPrefix}landmark_roads`,
+        ...options,
+        ...(bridges ? {} : this.labelOptions(scene)),
+        landmarks,
+        bridges,
+        takeover: this.takeover && this.groundLines?.reads(source, sourceLayer) ? this.takeover : undefined,
+        lines: this.linesOf(options),
+      }),
+    );
     this.terrainLayers.push({ layer, source, sourceLayer, filter: ON_LANDMARK });
     map.addLayer(layer, this.beforeFor((scene.landmarks_3d ?? scene.building_3d)?.position, this.labelsAnchor()));
     this.leaveOutLines();
@@ -991,7 +1035,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const ways = () => layers[0].groundLines();
     if (this.appLines) this.removeAppLines();
     const lines = (this.appLines = new AppLines({ prefix: this.options.idPrefix, decks, ways, symbols: hasSymbolHeight(), isLegacyFilter }));
-    for (const layer of layers) layer.onDecks = () => lines.renew();
+    for (const layer of layers) layer.watchDecks(() => lines.renew());
     for (const layer of tunnels) layer.drawBuried = (args) => lines.drawBuried(args);
     const order = map.getLayersOrder();
     map.addLayer(lines, order[Math.max(...layers.map(({ id }) => order.indexOf(id))) + 1]);
@@ -1249,6 +1293,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       if (map) {
         this.removeAppLines();
         for (const { layer } of this.terrainLayers) this.removeLayer(layer);
+        this.remote?.clear();
         this.removeDeckLabels();
         if (this.styleReady()) this.groundLines?.remove();
         else this.groundLines?.stop();

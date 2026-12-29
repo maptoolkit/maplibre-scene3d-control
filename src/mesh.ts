@@ -76,6 +76,44 @@ export class MeshBuilder<Part extends string> {
   }
 }
 
+/**
+ * Bytes per vertex on the GPU: x, y, base and offset as floats, the normal and the part as bytes, the way it moves as two
+ * shorts, which width as a byte (and three to fill up).
+ */
+export const PACKED_BYTES = 28;
+/** One metre of that way in its shorts. */
+export const GROW_UNIT = 4096;
+const PACK_STEP = 20_000;
+
+/**
+ * The vertices of a {@link MeshBuilder} as the GPU gets them: four for each quad instead of six and each in less space,
+ * 25 MB instead of 60 for the bridges of Hong Kong. `QUAD` tells how they make its triangles.
+ */
+export function* pack(mesh: Float32Array): Steps<ArrayBuffer> {
+  const quads = mesh.length / VERTEX_FLOATS / 6;
+  const buffer = new ArrayBuffer(quads * 4 * PACKED_BYTES);
+  const floats = new Float32Array(buffer);
+  const shorts = new Int16Array(buffer);
+  const bytes = new Int8Array(buffer);
+  let to = 0;
+  for (let quad = 0; quad < quads; quad++) {
+    if (quad % PACK_STEP === PACK_STEP - 1) yield;
+    for (const corner of CORNERS) {
+      const from = (quad * 6 + corner) * VERTEX_FLOATS;
+      for (let i = 0; i < 4; i++) floats[to / 4 + i] = mesh[from + i];
+      for (let i = 0; i < 3; i++) bytes[to + 16 + i] = Math.round(mesh[from + 4 + i] * 127);
+      bytes[to + 19] = mesh[from + 7];
+      for (let i = 0; i < 2; i++) shorts[to / 2 + 10 + i] = Math.max(-32768, Math.min(32767, Math.round(mesh[from + 8 + i] * GROW_UNIT)));
+      bytes[to + 24] = mesh[from + 10];
+      to += PACKED_BYTES;
+    }
+  }
+  return buffer;
+}
+/** Where a, b, c and d are in the six vertices of a quad, and the six in the four. */
+const CORNERS = [0, 1, 2, 5] as const;
+export const QUAD = [0, 1, 2, 0, 2, 3] as const;
+
 /** A square bar from `p` to `q`, `a` and `b` being half its thickness in two directions. */
 export function bar<Part extends string>(mesh: MeshBuilder<Part>, p: Vertex, q: Vertex, a: Vec, b: Vec, part: Part) {
   const corner = (v: Vertex, i: number, j: number): Vertex => [v[0] + a[0] * i + b[0] * j, v[1] + a[1] * i + b[1] * j, v[2], v[3] + a[2] * i + b[2] * j];

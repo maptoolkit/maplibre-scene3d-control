@@ -1,10 +1,11 @@
-import { LngLat, MercatorCoordinate } from "maplibre-gl";
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { areaOf, type Area } from "./area";
+import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
-import { VERTEX_FLOATS, type Steps } from "./mesh";
+import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
 import { RibbonRenderer } from "./RibbonRenderer";
 import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
+import type { Built } from "./worker/protocol";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -33,6 +34,32 @@ export interface TileOptions {
   lines?: () => StyleLines;
   /** `false`: only the lines of the style over and under the terrain, nothing built around them. */
   models?: boolean;
+  /** Builds the mesh elsewhere. */
+  remote?: Remote;
+}
+
+/** Builds for the layers beside the map's own thread. */
+export interface Remote {
+  /**
+   * Asks for a build. `false` where it cannot, and `undefined` as the answer where it failed: the layer builds itself then.
+   * Without `built` nothing has changed. `lines` have the rows that the ribbons name.
+   */
+  request(layer: string, wish: RemoteWish, answer: (done?: RemoteDone) => void): boolean;
+  remove(layer: string): void;
+  /** Whether it takes the builds. */
+  readonly isWorking: boolean;
+}
+export interface RemoteWish {
+  lines?: StyleLines;
+  sources: string[];
+  /** Whether the courses of the decks are needed. */
+  courses: boolean;
+}
+export interface RemoteDone {
+  built?: Built;
+  made?: unknown;
+  lines?: StyleLines;
+  took: number;
 }
 
 /** A line as one tile holds it. */
@@ -73,7 +100,8 @@ const vertexShader = (parts: number) => `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec3 a_normal;
 in float a_part;
-in vec3 a_grow; // the way it moves as its line gets wider, which width
+in vec2 a_grow; // the way it moves as its line gets wider, see GROW_UNIT
+in float a_width; // which width
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec4 u_colors[${parts}]; // 1 as the fourth: without light
@@ -91,7 +119,7 @@ void main() {
   directional = mix(1.0 - u_lightintensity, max(1.0 - luminance + u_lightintensity, 1.0), directional);
   v_color = clamp((color + 0.03) * directional * u_lightcolor, mix(vec3(0.0), vec3(0.3), 1.0 - u_lightcolor), vec3(1.0));
   if (part.a > 0.5) v_color = color;
-  vec2 at = a_position.xy + a_grow.xy * u_wider[int(a_grow.z + 0.5)];
+  vec2 at = a_position.xy + a_grow * u_wider[int(a_width + 0.5)] / ${GROW_UNIT}.0;
   gl_Position = u_matrix * vec4(at, a_position.z * u_exaggeration + a_position.w, 1.0);
 }`;
 const FRAGMENT = `#version 300 es
@@ -194,8 +222,11 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private program?: WebGLProgram;
   private vao?: WebGLVertexArrayObject;
   private buffer?: WebGLBuffer;
+  /** How four vertices make the two triangles of a quad, for as many quads as there have been. */
+  private indices?: WebGLBuffer;
+  private indexed = 0;
   private colors = new Float32Array(0);
-  private count = 0;
+  private quads = 0;
   /** Lines as the style draws them, set by the build. */
   protected ribbons: Ribbon[] = [];
   /** Whether they run under the ground: then they show only where something hides them, and shine through it. */
@@ -265,18 +296,21 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.program = program;
     this.ribbonRenderer = new RibbonRenderer(gl, this.id);
     this.buffer = gl.createBuffer()!;
+    this.indices = gl.createBuffer()!;
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    for (const [name, size, offset] of [
-      ["a_position", 4, 0],
-      ["a_normal", 3, 4],
-      ["a_part", 1, 7],
-      ["a_grow", 3, 8],
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indices);
+    for (const [name, size, type, normalized, offset] of [
+      ["a_position", 4, gl.FLOAT, false, 0],
+      ["a_normal", 3, gl.BYTE, true, 16],
+      ["a_part", 1, gl.BYTE, false, 19],
+      ["a_grow", 2, gl.SHORT, false, 20],
+      ["a_width", 1, gl.BYTE, false, 24],
     ] as const) {
       const location = gl.getAttribLocation(program, name);
       gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, size, gl.FLOAT, false, VERTEX_FLOATS * 4, offset * 4);
+      gl.vertexAttribPointer(location, size, type, normalized, PACKED_BYTES, offset);
     }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -296,6 +330,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     clearTimeout(this.timer);
     clearTimeout(this.next);
     this.timer = this.work = undefined;
+    this.asking = undefined;
+    this.tiles.remote?.remove(this.id);
     this.stale = false;
     map.off("sourcedata", this.onSourceData);
     map.off("data", this.onChange);
@@ -308,12 +344,13 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     if (gl) {
       gl.deleteProgram(this.program!);
       gl.deleteBuffer(this.buffer!);
+      gl.deleteBuffer(this.indices!);
       gl.deleteVertexArray(this.vao!);
       this.ribbonRenderer?.remove();
     }
     this.ribbonRenderer = this.lines = undefined;
     this.map = this.gl = undefined;
-    this.count = 0;
+    this.quads = this.indexed = 0;
     this.key = "";
   }
 
@@ -344,7 +381,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       ribbons();
       this.drawBuried?.(args);
     }
-    if (this.count) this.drawMesh(map, gl, program, matrix, exaggeration);
+    if (this.quads) this.drawMesh(map, gl, program, matrix, exaggeration);
     if (!this.buried) ribbons();
   }
 
@@ -365,7 +402,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.uniform1f(uniform("u_lightintensity"), light.intensity ?? 0.5);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.vao!);
-    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+    gl.drawElements(gl.TRIANGLES, this.quads * QUAD.length, gl.UNSIGNED_INT, 0);
     gl.bindVertexArray(null);
   }
 
@@ -400,21 +437,73 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   private next?: ReturnType<typeof setTimeout>;
   private stale = false;
 
-  private schedule = () => {
+  /** The build asked for elsewhere, until its answer comes. */
+  private asking?: object;
+
+  /** Asks for a build elsewhere; `false` if this layer has to do it itself. */
+  private ask(): boolean {
+    const { remote, source } = this.tiles;
+    if (!remote) return false;
+    const asking = (this.asking = {});
+    const wish = { lines: this.tiles.lines?.(), sources: [source, ...this.otherSources()], courses: this.wantsCourses() };
+    const isAsked = remote.request(this.id, wish, (done) => {
+      if (this.asking !== asking) return;
+      this.asking = undefined;
+      if (!done) {
+        this.took = 0;
+        this.advance((this.work = this.rebuild()));
+        return;
+      }
+      this.took = done.took;
+      if (done.built) this.put(done.built, done.lines, done.made);
+      else if (done.made !== undefined) {
+        this.take?.(done.made);
+        this.drawn?.();
+      }
+      if (this.stale) {
+        this.stale = false;
+        this.schedule();
+      }
+    });
+    if (!isAsked) this.asking = undefined;
+    return isAsked;
+  }
+
+  /** What a build notes for the map beside the mesh, and the way back: they may lie in different threads. */
+  protected made?(courses: boolean): unknown;
+  protected take?(made: unknown): void;
+  protected wantsCourses(): boolean {
+    return false;
+  }
+
+  /** In a worker: where a build goes instead of onto the map. */
+  private onBuilt?: (built: Built) => void;
+  /** Builds for a map elsewhere, of which `map` is a view; whether there was anything to do. */
+  buildFor(map: MaplibreMap): { built?: Built; made: (courses: boolean) => unknown } {
+    let built: Built | undefined;
+    this.map = map;
+    this.onBuilt = (result) => (built = result);
+    finish(this.rebuild());
+    return { built, made: (courses) => this.made?.(courses) };
+  }
+
+  protected schedule = () => {
     const now = performance.now();
     if (this.timer !== undefined && this.due <= now + REBUILD_MS) return;
     // Nothing more to wait for: a bridge that is still missing would be so for seconds on a map at rest.
     const ready = !!this.map?.areTilesLoaded() && !this.map.isMoving();
-    const pause = ready ? REBUILD_MS : Math.max(REBUILD_MS, this.took * REBUILD_PAUSE);
+    // A build elsewhere does not hold up the map.
+    const pause = ready ? REBUILD_MS : Math.max(REBUILD_MS, this.took * (this.tiles.remote?.isWorking ? 1 : REBUILD_PAUSE));
     if (this.timer !== undefined && this.due <= now + pause) return;
     clearTimeout(this.timer);
     this.due = now + pause;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.work) {
+      if (this.work || this.asking) {
         this.stale = true;
         return;
       }
+      if (this.ask()) return;
       this.took = 0;
       this.advance((this.work = this.rebuild()));
     }, pause);
@@ -449,7 +538,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const terrain = map?.getTerrain();
     const flat = !terrain;
     const exaggeration = terrain ? (terrain.exaggeration ?? 1) : +this.onFlat;
-    if (!map || !gl || !exaggeration || !map.getSource(this.tiles.source)) return;
+    if (!map || !(gl || this.onBuilt) || !exaggeration || !map.getSource(this.tiles.source)) return;
     const origin = MercatorCoordinate.fromLngLat(map.getCenter());
     const scale = origin.meterInMercatorCoordinateUnits();
     const toMercator = ([x, y]: Point): Point => [origin.x + x * scale, origin.y - y * scale];
@@ -501,21 +590,46 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.terrain = source;
     this.lines = lines;
     const built = this.build(pieces, ground, scope);
-    const mesh = built instanceof Float32Array ? built : yield* built;
+    const vertices = built instanceof Float32Array ? built : yield* built;
+    yield;
+    const mesh = yield* pack(vertices);
     yield;
     this.settle?.(scope, true);
     yield;
     const ribbons = lines && (yield* ribbonSteps(this.ribbons, lines));
     yield;
+    const result: Built = { mesh, ribbons, origin: [origin.x, origin.y], flat };
+    if (this.onBuilt) this.onBuilt(result);
+    else this.put(result, lines);
+  }
+
+  /** Puts a build on the map; `made` comes with one from elsewhere. */
+  private put({ mesh, ribbons, origin, flat }: Built, lines?: StyleLines, made?: unknown) {
+    const { map, gl } = this;
+    if (!map || !gl) return;
+    if (made !== undefined) this.take?.(made);
     if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines);
-    this.origin = origin;
+    this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
     this.drawn?.();
-    this.count = mesh.length / VERTEX_FLOATS;
+    this.quads = mesh.byteLength / PACKED_BYTES / 4;
+    this.index(gl, this.quads);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer!);
     gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     map.triggerRepaint();
+  }
+
+  /** Indices for this many quads: they are the same for all, so the buffer only ever grows. */
+  private index(gl: WebGL2RenderingContext, quads: number) {
+    if (quads <= this.indexed) return;
+    this.indexed = Math.ceil(quads * 1.5);
+    const indices = new Uint32Array(this.indexed * QUAD.length);
+    for (let i = 0, n = 0; n < this.indexed; n++) for (const corner of QUAD) indices[i++] = n * 4 + corner;
+    // It belongs to the vertex array that is bound.
+    gl.bindVertexArray(this.vao!);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
   }
 
   protected query(
@@ -556,7 +670,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     let areas: Area[] | undefined;
     const load = () =>
       this.query(scope, filter, "water").flatMap(({ geometry }) =>
-        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((rings: Point[][]) => {
+        (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : []).map((polygon) => {
+          const rings = polygon as Point[][];
           let area = waters.get(rings);
           if (!area) waters.set(rings, (area = areaOf(rings)));
           return area;
