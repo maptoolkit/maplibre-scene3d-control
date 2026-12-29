@@ -174,16 +174,15 @@ describe("GroundLines", () => {
     expect([...hidden]).toEqual([7]);
   });
 
-  it("has the ground drawn anew where MapLibre would keep the old lines: beyond the zoom of the source's tiles", () => {
-    const { ground, fire, redrawn } = setup();
-    const tile = (overscaledZ: number) => ({ tile: { tileID: { overscaledZ, canonical: { z: 15 } } } });
+  it("has the ground drawn anew once, when all of the new lines are there", () => {
+    const { ground, loaded, redrawn } = setup();
     ground.set(cut(7));
-    fire(tile(15));
+    expect(ground.isWaiting("scene3d-ground_lines")).toBe(true);
+    expect(ground.isWaiting("mtk")).toBe(false);
     expect(redrawn()).toBe(0);
-    ground.set(cut(8));
-    fire(tile(17));
-    expect(redrawn()).toBe(1);
-    fire(tile(17));
+    loaded();
+    expect(ground.isWaiting("scene3d-ground_lines")).toBe(false);
+    loaded();
     expect(redrawn()).toBe(1);
   });
 
@@ -197,7 +196,7 @@ describe("GroundLines", () => {
     loaded();
     expect([...hidden]).toEqual([7]);
     ground.set(cut(8));
-    expect([...hidden]).toEqual([]);
+    expect([...hidden]).toEqual([7]);
     loaded();
     expect([...hidden]).toEqual([8]);
   });

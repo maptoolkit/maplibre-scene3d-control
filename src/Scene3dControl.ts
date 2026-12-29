@@ -25,6 +25,7 @@ import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
 import { GroundLines } from "./groundLines";
+import { keepTextures } from "./groundTextures";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BridgeAreaColor } from "./bridges/deckColor";
@@ -405,6 +406,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private landmarkLabels = false;
   /** The ways on the ground that the decks of the bridges take over beyond their ends. */
   private groundLines?: GroundLines;
+  /** Gives MapLibre back how it renews the ground, see `keepTextures`. */
+  private dropTextures?: () => void;
   private takeover?: Takeover;
   /** The lines of the app on the decks. */
   private appLines?: AppLines;
@@ -476,6 +479,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       );
     }
 
+    this.dropTextures = keepTextures(map, (source) => !!this.groundLines?.isWaiting(source));
     map.on("style.load", this.onStyleLoad);
     map.on("styledata", this.onStyleData);
     map.on("pitch", this.syncPitch);
@@ -492,6 +496,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const map = this.map;
     if (!map) return;
     this.teardown(true);
+    this.dropTextures?.();
     map.off("style.load", this.onStyleLoad);
     map.off("styledata", this.onStyleData);
     map.off("pitch", this.syncPitch);
