@@ -100,6 +100,9 @@ export interface Built {
   /** See `pack`. */
   mesh: ArrayBuffer;
   ribbons?: Float32Array;
+  /** See `boxesOf`, of the mesh and of the ribbons. */
+  boxes: Float32Array;
+  ribbonBoxes?: Float32Array;
   origin: [number, number];
   flat: boolean;
 }
