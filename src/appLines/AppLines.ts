@@ -13,8 +13,9 @@ import type {
 } from "maplibre-gl";
 import { DENSEST_ZOOM, LABEL_HEIGHT, LABEL_ZOOM, metresOf } from "../bridges/labels";
 import type { Point } from "../bridges/types";
+import { viewAround } from "../globe";
 import { onceDrawn } from "../groundLines";
-import { linesOf, matrixAround } from "../MeshLayer";
+import { linesOf } from "../MeshLayer";
 import { RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
 import { buildRibbons, idInTile, sidesOf, StyleLines, type Ribbon } from "../styleLines";
 import { symbolsOn } from "./symbols";
@@ -197,7 +198,7 @@ export class AppLines implements CustomLayerInterface {
     const { map } = this;
     if (!map) return;
     renderer?.draw({
-      matrix: matrixAround(this.origin, args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>),
+      ...viewAround(this.origin, args.defaultProjectionData),
       exaggeration: map.getTerrain()?.exaggeration ?? 1,
       zoom: map.getZoom(),
       latitude: this.origin.toLngLat().lat,

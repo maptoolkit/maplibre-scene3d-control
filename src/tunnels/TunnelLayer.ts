@@ -32,8 +32,6 @@ export interface TunnelLayerOptions extends TileOptions {
   colors?: Partial<Record<TunnelPart, string>>;
   /** Of the lines under the ground, on top of the style's own. */
   opacity?: number;
-  /** Whether the long ones are built from coarser tiles as well (default yes). */
-  far?: () => boolean;
   /** Gets the ways on the ground that would climb the slope above a tunnel's mouth. */
   takeover?: Takeover;
 }
@@ -62,7 +60,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     const kinds = this.takeover ? this.options.kinds : this.options.kinds.filter((k) => !isCoveredKind(k));
     const long = longKinds(kinds);
     const coarse = ["all", ["<", ["zoom"], this.options.tileZoom], TUNNELS, ofKinds(long)] as unknown as FilterSpecification;
-    const far = long.length && (this.options.far?.() ?? true) ? this.query(scope, coarse, undefined, true) : [];
+    const far = long.length ? this.query(scope, coarse, undefined, true) : [];
     // A tunnel goes on from one zoom to another: then both are cut the same way.
     const cut = this.cutter(scope, far.length ? (ofKinds(long) as unknown as FilterSpecification) : undefined);
     return [...this.query(scope, TUNNELS), ...far].flatMap((feature) => {

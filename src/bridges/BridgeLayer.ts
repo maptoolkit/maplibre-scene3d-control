@@ -64,8 +64,6 @@ const AT_DECK_M = 20;
 const STEP_STATIONS = 6000;
 export interface BridgeLayerOptions extends TileOptions, LabelOptions {
   id: string;
-  /** Whether the long bridges are built from coarser tiles as well (default yes). */
-  far?: () => boolean;
   kinds: readonly BridgeKind[];
   colors?: BridgeColors;
   /** The colour the style gives the areas of bridges, for what `colors` does not name. */
@@ -370,10 +368,9 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   /** The bridges that are only lines: all of them in tiles far enough from the camera, and on a map that shows a larger area. */
   private fromAfar(scope: Scope): BridgePiece[] {
     const { kinds, tileZoom } = this.options;
-    const far = this.options.far?.() ?? true;
-    const long = far ? longKinds(kinds) : [];
+    const long = longKinds(kinds);
     const cut = this.cutter(scope, long.length ? (ofKinds(long) as unknown as FilterSpecification) : undefined);
-    return this.query(scope, bridgeFilter(kinds, tileZoom, far), undefined, true).flatMap((feature) => {
+    return this.query(scope, bridgeFilter(kinds, tileZoom), undefined, true).flatMap((feature) => {
       const kind = kindOf(feature.properties, kinds);
       const look = this.lookOf(feature);
       if (!kind || (this.near && hasDeck(kind, look.tileZoom, tileZoom))) return [];

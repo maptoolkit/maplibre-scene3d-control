@@ -316,8 +316,6 @@ function liftsOf(scene: Scene3dManifest) {
   const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = DEFAULT_LIFTS, tile_zoom: tileZoom = 14 } = scene.lifts_3d ?? {};
   return { source, sourceLayer, tileZoom, kinds: (Object.keys(LIFT_PROFILES) as LiftKind[]).filter((k) => types.includes(k)) };
 }
-/** From this zoom on MapLibre draws the globe as a flat map. */
-const GLOBE_ZOOM = 12;
 /** `tunnels_3d` with its defaults. */
 function tunnelsOf(scene: Scene3dManifest) {
   const { source = ROADS_SOURCE, "source-layer": sourceLayer = "road", types = TUNNEL_KINDS, tile_zoom: tileZoom = 14 } = scene.tunnels_3d ?? {};
@@ -394,8 +392,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private building = false;
   private generation = 0;
   private warned = new Set<string>();
-  /** Whether the long bridges and tunnels are built from the coarser tiles as well, see syncFar. */
-  private far = true;
   /** The bridges and lifts, and which of the style's lines each of them replaces. */
   private terrainLayers: { layer: BridgeLayer | LiftLayer | TunnelLayer | LandmarkLayer; source: string; sourceLayer: string; filter: FilterSpecification }[] =
     [];
@@ -484,7 +480,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     map.on("styledata", this.onStyleData);
     map.on("pitch", this.syncPitch);
     map.on("zoomend", this.onZoom);
-    map.on("projectiontransition", this.syncFar);
     map.on("terrain", this.onTerrain);
     map.on("sourcedata", this.onSourceData);
     // Added to a map whose style has already loaded: no style.load will come for it.
@@ -501,7 +496,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     map.off("styledata", this.onStyleData);
     map.off("pitch", this.syncPitch);
     map.off("zoomend", this.onZoom);
-    map.off("projectiontransition", this.syncFar);
     map.off("terrain", this.onTerrain);
     map.off("sourcedata", this.onSourceData);
     this.remote?.destroy();
@@ -633,30 +627,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   private onZoom = () => {
-    this.syncFar();
     if (!this.map || this.lib || !this.scene || !usesLibrary(this.scene) || this.map.getZoom() < this.options.minzoom) return;
     this.loadCustom(this.scene, this.generation);
-  };
-
-  /** On a globe nothing leaves the ground: only from zoom 12 on it is flat, as our layers draw. */
-  private isFar() {
-    const type = this.map!.getProjection?.()?.type;
-    return !type || type === "mercator" || this.map!.getZoom() >= GLOBE_ZOOM;
-  }
-
-  private syncFar = () => {
-    if (!this.map || !(this.scene?.bridges_3d || this.scene?.tunnels_3d) || !this.styleReady()) return;
-    const far = this.isFar();
-    if (far === this.far) return;
-    this.far = far;
-    const { kinds, tileZoom } = bridgesOf(this.scene);
-    for (const entry of this.terrainLayers) {
-      if (entry.layer instanceof BridgeLayer) entry.filter = bridgeFilter(kinds, tileZoom, far);
-      if (entry.layer instanceof TunnelLayer) entry.filter = this.tunnelFilter(this.scene);
-    }
-    if (!this.map.getTerrain()) return;
-    this.showLines();
-    this.leaveOutLines();
   };
 
   /** Whether the others leave the ground depends on the terrain: the style keeps their lines, see Takeover. */
@@ -665,7 +637,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     return tunnelFilter(
       kinds.filter((k) => !isCoveredKind(k)),
       tileZoom,
-      this.far,
     );
   }
 
@@ -884,7 +855,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   private addTerrainLayers(scene: Scene3dManifest) {
     const { bridges_3d, lifts_3d, tunnels_3d } = scene;
-    this.far = this.isFar();
     const prefix = this.options.idPrefix;
     // The same for bridges and tunnels, unless they come from different roads: the ground is that of the bridges then.
     const roads = bridges_3d || !tunnels_3d ? (bridges_3d || drawsLandmarks(scene) ? bridgesOf(scene) : undefined) : tunnelsOf(scene);
@@ -907,7 +877,6 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           this.remoteFor("tunnels", {
             id: `${prefix}tunnels_3d`,
             ...options,
-            far: () => this.far,
             lines: this.linesOf(options),
             takeover: takeoverOf(options),
             models: tunnels_3d.models,
@@ -919,14 +888,13 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     }
     if (bridges_3d) {
       const options = bridgesOf(scene);
-      this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom, this.far), () => {
+      this.addTerrainLayer(bridges_3d.position, options, "bridges", bridgeFilter(options.kinds, options.tileZoom), () => {
         return new BridgeLayer(
           this.remoteFor("bridges", {
             id: `${prefix}bridges_3d`,
             ...options,
             ...this.labelOptions(scene),
             landmarks: this.landmarkOptions(scene),
-            far: () => this.far,
             takeover: takeoverOf(options),
             lines: this.linesOf(options),
             models: bridges_3d.models,
@@ -948,16 +916,15 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   /** The options of a layer that has its mesh built by the worker, if there is one. */
-  private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions; far?: () => boolean }>(
+  private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions }>(
     kind: BuildKind,
     options: T,
   ): T & { remote?: Remote } {
     const { remote } = this;
     if (!remote) return options;
-    const { id, takeover, onLabels, landmarks, far } = options;
+    const { id, takeover, onLabels, landmarks } = options;
     remote.add(id, {
       message: { kind, options: plain(options), takeover: !!takeover, labels: !!onLabels, landmarks: landmarks?.source },
-      far,
       shown: landmarks?.shown,
       decks: landmarks?.decks,
     });

@@ -56,7 +56,6 @@ export class Builder {
       ...options,
       id,
       lines: () => this.lines?.lines,
-      far: () => known.asked?.far ?? true,
       takeover: takeover ? this.takeover : undefined,
       onLabels: labels ? (labels: Extract<FromWorker, { type: "labels" }>["labels"]) => this.post({ type: "labels", labels }) : undefined,
       landmarks: landmarks && { source: landmarks, shown: () => !!known.asked?.shown, decks: () => known.asked?.decks },

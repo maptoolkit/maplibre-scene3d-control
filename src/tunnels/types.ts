@@ -38,11 +38,11 @@ export const COVERED_KINDS: readonly TunnelKind[] = ["service", "path", "steps"]
 export const isCoveredKind = (kind: TunnelKind) => COVERED_KINDS.includes(kind);
 
 /**
- * The tunnels of these kinds in tiles from `tileZoom` on, with `far` the long ones in all tiles. The passage through the
+ * The tunnels of these kinds in tiles from `tileZoom` on, the long ones in all tiles. The passage through the
  * tower of a landmark (`landmark` = 1) is none.
  */
-export function tunnelFilter(kinds: readonly TunnelKind[], tileZoom: number, far: boolean): FilterSpecification {
-  const long = far ? longKinds(kinds) : [];
+export function tunnelFilter(kinds: readonly TunnelKind[], tileZoom: number): FilterSpecification {
+  const long = longKinds(kinds);
   const from = [">=", ["zoom"], tileZoom];
   return [
     "all",

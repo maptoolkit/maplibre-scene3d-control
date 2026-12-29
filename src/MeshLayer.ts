@@ -1,5 +1,6 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, FilterSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
 import { areaOf, type Area } from "./area";
+import { viewAround } from "./globe";
 import { boxesOf, inView } from "./inView";
 import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
@@ -367,11 +368,12 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const { map, gl, program } = this;
     if (!map || !gl || !program || !this.shown) return;
     const terrain = map.getTerrain();
-    const matrix = matrixAround(this.origin, args.defaultProjectionData.mainMatrix as unknown as ArrayLike<number>);
+    const { matrix, globe } = viewAround(this.origin, args.defaultProjectionData);
     const exaggeration = terrain?.exaggeration ?? 1;
     const ribbons = () =>
       this.ribbonRenderer?.draw({
         matrix,
+        globe,
         exaggeration,
         zoom: map.getZoom(),
         latitude: this.origin.toLngLat().lat,
@@ -384,7 +386,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       ribbons();
       this.drawBuried?.(args);
     }
-    if (this.quads) this.drawMesh(map, gl, program, matrix, exaggeration);
+    // From so far that the map is a globe there are only lines, and at most a mesh of before that is on its way out.
+    if (this.quads && !globe) this.drawMesh(map, gl, program, matrix, exaggeration);
     if (!this.buried) ribbons();
   }
 
@@ -789,20 +792,6 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       return pieces;
     };
   }
-}
-
-/** The map's matrix times the step from metres around an origin to mercator; in doubles, a float would jitter. */
-export function matrixAround(origin: MercatorCoordinate, m: ArrayLike<number>): Float32Array {
-  const { x, y } = origin;
-  const s = origin.meterInMercatorCoordinateUnits();
-  const out = new Float32Array(16);
-  for (let i = 0; i < 4; i++) {
-    out[i] = m[i] * s;
-    out[4 + i] = -m[4 + i] * s;
-    out[8 + i] = m[8 + i] * s;
-    out[12 + i] = m[i] * x + m[4 + i] * y + m[12 + i];
-  }
-  return out;
 }
 
 /** The lines of a feature, in degrees. */

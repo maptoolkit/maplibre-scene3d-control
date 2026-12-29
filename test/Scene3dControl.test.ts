@@ -837,21 +837,14 @@ describe("Scene3dControl", () => {
       expect(filterOf(map, "motorway")).toEqual(own);
     });
 
-    it("leaves the bridges of the coarser tiles to the style only where the map is a globe", () => {
+    it("takes the bridges of the coarser tiles at every zoom, also on a globe", () => {
       const { map } = setup();
       map.setTerrain({ source: "dem" });
-      const flat = filterOf(map, "motorway");
-      map.setZoom(8);
-      expect(filterOf(map, "motorway")).toEqual(flat);
+      const taken = filterOf(map, "motorway");
+      expect(taken).not.toEqual(own);
       Object.assign(map, { getProjection: () => ({ type: "globe" }) });
-      map.setZoom(8.5);
-      const globe = filterOf(map, "motorway");
-      expect(globe).toHaveLength(3);
-      expect(globe).not.toEqual(flat);
-      map.setZoom(12);
-      expect(filterOf(map, "motorway")).toEqual(flat);
-      map.setTerrain(null);
-      expect(filterOf(map, "motorway")).toEqual(own);
+      map.setZoom(8);
+      expect(filterOf(map, "motorway")).toEqual(taken);
     });
 
     it("takes the outlines of bridges off the ground as well, and no other area", () => {

@@ -172,11 +172,11 @@ const LONG_KINDS: readonly BridgeKind[] = [...FAR_KINDS, "secondary", "tertiary"
 export const longKinds = <K extends BridgeKind>(kinds: readonly K[]): K[] => kinds.filter((k) => LONG_KINDS.includes(k));
 
 /**
- * The bridges of these kinds in tiles from `tileZoom` on, with `far` the long ones in all tiles; the layer builds them and the style's lines leave them out.
+ * The bridges of these kinds in tiles from `tileZoom` on, the long ones in all tiles; the layer builds them and the style's lines leave them out.
  * Also those on the deck of a landmark (`landmark` = 1, as on the labels): the layer builds none there while the landmark shows.
  */
-export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number, far: boolean): FilterSpecification {
-  const long = far ? longKinds(kinds) : [];
+export function bridgeFilter(kinds: readonly BridgeKind[], tileZoom: number): FilterSpecification {
+  const long = longKinds(kinds);
   const from = [">=", ["zoom"], tileZoom];
   return ["all", long.length ? ["any", from, ofKinds(long)] : from, ["==", ["get", "crossing"], "bridge"], ofKinds(kinds)] as unknown as FilterSpecification;
 }

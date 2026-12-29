@@ -49,6 +49,14 @@ describe("buildTunnels", () => {
     for (const s of tunnel.stations) expect(s.ground).toBe(mountain(s.x));
   });
 
+  it("lies just below 0 while no heights have loaded, where MapLibre draws the terrain", () => {
+    const [tunnel] = buildTunnels([piece([[0, 0], [1000, 0]])], () => undefined, undefined, ROADS); // prettier-ignore
+    for (const { base } of tunnel.stations) {
+      expect(base).toBeLessThan(0);
+      expect(base).toBeGreaterThan(-20);
+    }
+  });
+
   it("has no portal where a street crosses above before the ground covers it", () => {
     const quay = piece([[0, 0], [1000, 0]]); // prettier-ignore
     const portals = (at: number) => buildTunnels([quay], mountain, undefined, [...ROADS, road([[at, -50], [at, 50]])])[0].portals; // prettier-ignore
