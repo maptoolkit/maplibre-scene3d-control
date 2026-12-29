@@ -155,21 +155,17 @@ let drawn = 0;
  * function that stops the waiting.
  *
  * With terrain, MapLibre keeps what lies on the ground as textures. When a tile of a source gets new data it drops those
- * the tile lies on, but misses them for tiles beyond the source's maxzoom (`TerrainTileManager.releaseRTT` compares
- * their overscaled zooms): the old lines would stay, or none, until something else changes. A feature state, of a
- * feature that does not exist, makes it draw them anew.
+ * the tile lies on, which we leave out as the tiles come one by one (see `keepTextures`), and which misses tiles beyond
+ * the source's maxzoom. A feature state, of a feature that does not exist, makes it draw them anew, once.
  */
 export function onceDrawn(map: MaplibreMap, source: string, done: () => void): () => void {
-  let overscaled = false;
   const stop = () => void map.off("sourcedata", onData);
   const onData = (e: MapSourceDataEvent) => {
     // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
     if (e.sourceId !== source || e.sourceDataType === "metadata" || !map.getSource(source)) return;
-    const tile = (e.tile as { tileID?: { overscaledZ: number; canonical: { z: number } } } | undefined)?.tileID;
-    overscaled ||= !!tile && tile.overscaledZ > tile.canonical.z;
     if (!map.isSourceLoaded(source)) return;
     stop();
-    if (overscaled) map.setFeatureState({ source, id: 0 }, { [DRAWN]: ++drawn });
+    map.setFeatureState({ source, id: 0 }, { [DRAWN]: ++drawn });
     done();
   };
   map.on("sourcedata", onData);
@@ -220,6 +216,11 @@ export class GroundLines {
     return known && known.ours === JSON.stringify(current) ? known.own : current;
   }
 
+  /** Whether the ground is drawn anew soon, once all of the new lines are there. */
+  isWaiting(source: string): boolean {
+    return !!this.waiting && source === this.id;
+  }
+
   /** Whether all that was added is still there: a new style takes it away. */
   get intact(): boolean {
     return [...this.opacity].every(
@@ -232,7 +233,7 @@ export class GroundLines {
     this.apply();
   }
 
-  /** Show what is wanted; the rest of a feature is there before the feature itself goes, so that nothing flickers. */
+  /** Show what is wanted; features go and come back once the new lines are there, so that nothing flickers. */
   apply() {
     const { map, wanted } = this;
     if (!wanted.ids.length && !this.hidden.size) return;
@@ -241,9 +242,11 @@ export class GroundLines {
     }
     this.copyLayers();
     const ids = new Set(wanted.ids);
-    for (const id of this.hidden) if (!ids.has(id)) this.hide(id, false);
     this.waiting?.();
+    // All at once: with every change of a state MapLibre draws the whole ground anew.
     this.waiting = onceDrawn(map, this.id, () => {
+      this.waiting = undefined;
+      for (const id of [...this.hidden]) if (!ids.has(id)) this.hide(id, false);
       for (const id of ids) if (!this.hidden.has(id)) this.hide(id, true);
     });
     (map.getSource(this.id) as GeoJSONSource).setData({ type: "FeatureCollection", features: wanted.features } as never);
@@ -292,12 +295,13 @@ export class GroundLines {
   /** The style is gone, and with it all that was added. */
   stop() {
     this.waiting?.();
+    this.waiting = undefined;
   }
 
   /** Take everything back; the next `apply` starts anew. */
   remove() {
     const { map } = this;
-    this.waiting?.();
+    this.stop();
     for (const id of [...this.hidden]) this.hide(id, false);
     for (const [id, { own, ours }] of this.opacity)
       if (map.getLayer(id) && JSON.stringify(map.getPaintProperty(id, "line-opacity" as never)) === ours)
