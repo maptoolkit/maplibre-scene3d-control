@@ -63,6 +63,8 @@ const FLAT_M = 1.5;
 const SHORT_ZOOM = 15;
 /** So little (m) a name needs of a line to be that of it. */
 const LEAST_ON_M = 20;
+/** See {@link sparse}. */
+const SPARSE_M = 0.15;
 /** Size (m) of the cells in which it looks for the lines, at {@link EXACT_ZOOM}. */
 const CELL_M = 24;
 /** From this zoom on symbols are as close as they get; those of coarse tiles so many zooms past that of the tile. */
@@ -159,6 +161,29 @@ const between = (a: NameCourse["points"][number], b: NameCourse["points"][number
   y: a.y + (b.y - a.y) * t,
   height: a.height + (b.height - a.height) * t,
 });
+
+/** Without the points (x, y, height in m) that lie so well on the line between others that nobody sees it: every one costs time on the map. */
+export function sparse(points: NameCourse["points"]): NameCourse["points"] {
+  const keep = new Set([0, points.length - 1]);
+  const todo = [[0, points.length - 1]];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    const [from, to] = next;
+    const [a, b] = [points[from], points[to]];
+    const [dx, dy, dh] = [b.x - a.x, b.y - a.y, b.height - a.height];
+    const l2 = dx * dx + dy * dy + dh * dh;
+    let [most, at] = [SPARSE_M ** 2, 0];
+    for (let i = from + 1; i < to; i++) {
+      const [x, y, h] = [points[i].x - a.x, points[i].y - a.y, points[i].height - a.height];
+      const t = l2 ? Math.max(0, Math.min(1, (x * dx + y * dy + h * dh) / l2)) : 0;
+      const d = (x - t * dx) ** 2 + (y - t * dy) ** 2 + (h - t * dh) ** 2;
+      if (d > most) [most, at] = [d, i];
+    }
+    if (!at) continue;
+    keep.add(at);
+    todo.push([from, at], [at, to]);
+  }
+  return points.filter((_, i) => keep.has(i));
+}
 
 /**
  * Names, shields and arrows of the tunnels, of the bridges that are only lines, and of the lifts: MapLibre puts them on
@@ -314,14 +339,22 @@ export class Names {
               if (half < 0.5) continue;
               const n = kind === "name" ? Math.max(1, Math.ceil(half / point)) : 1;
               // With their heights: the text goes up and down with its line, see LineHeights.
-              const on = Array.from({ length: 2 * n + 1 }, (_, k) => coordinate(place(at + (half * (k - n)) / n)));
+              const all = Array.from({ length: 2 * n + 1 }, (_, k) => place(at + (half * (k - n)) / n));
+              const on = sparse(all).map(coordinate);
               digest.text(text);
               digest.number(zoom);
               digest.number(+reversed);
               for (const point of on) for (const v of point) digest.number(v);
               labels.push({
                 type: "Feature",
-                properties: { ...line.properties, [NAME_SORT]: sort, [NAME_LAYER]: line.sourceLayer, [LABEL_KIND]: kind, [LABEL_HEIGHT]: on[n][2], ...zooms },
+                properties: {
+                  ...line.properties,
+                  [NAME_SORT]: sort,
+                  [NAME_LAYER]: line.sourceLayer,
+                  [LABEL_KIND]: kind,
+                  [LABEL_HEIGHT]: coordinate(all[n])[2],
+                  ...zooms,
+                },
                 geometry: { type: "LineString", coordinates: reversed ? on.reverse() : on },
               });
             }

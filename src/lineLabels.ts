@@ -234,7 +234,9 @@ export class LineHeights {
     }
     // From a point of the cell to a line it is half a diagonal more or less than from the middle.
     const most = (Math.sqrt(least) + HEIGHTS_CELL * Math.SQRT2) ** 2;
-    return around.filter((_, i) => distances[Math.floor(i / 6)] <= most);
+    const near: number[] = [];
+    for (let i = 0; i < around.length; i += 6) if (distances[i / 6] <= most) for (let k = i; k < i + 6; k++) near.push(around[k]);
+    return near;
   }
 
   /** The stretches within {@link HEIGHTS_FAR} and a cell of x, y, and some more. */
@@ -247,14 +249,15 @@ export class LineHeights {
     const { lng: west, lat: north } = new MercatorCoordinate((column - 1.2) * HEIGHTS_FAR, (row - 1.2) * HEIGHTS_FAR).toLngLat();
     const { lng: east, lat: south } = new MercatorCoordinate((column + 2.2) * HEIGHTS_FAR, (row + 2.2) * HEIGHTS_FAR).toLngLat();
     const [middleX, middleY] = [(column + 0.5) * HEIGHTS_FAR, (row + 0.5) * HEIGHTS_FAR];
-    const seen = new Set<string>();
+    const seen = new Set<number>();
     for (const line of this.lines) {
       if (line.west > east || line.east < west || line.south > north || line.north < south) continue;
       const flat = (line.flat ??= flatOf(line.points));
       for (let i = 0; i + 3 < flat.length; i += 3) {
         if (squareTo(middleX, middleY, flat, i) > (2 * HEIGHTS_FAR) ** 2) continue;
         // The same one comes for several zooms.
-        const id = `${flat[i]}|${flat[i + 1]}|${flat[i + 3]}|${flat[i + 4]}`;
+        // One number that no other has, as good as: a string for each would cost more than all the rest.
+        const id = (flat[i] - middleX) * Math.E + (flat[i + 1] - middleY) * Math.PI + (flat[i + 3] - middleX) * Math.SQRT2 + (flat[i + 4] - middleY) * Math.LN2;
         if (seen.has(id)) continue;
         seen.add(id);
         for (let k = i; k < i + 6; k++) around.push(flat[k]);
