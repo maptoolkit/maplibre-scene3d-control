@@ -1,6 +1,7 @@
 import { closest } from "../bridges/network";
 import type { Ground, Point } from "../bridges/types";
-import { MeshLayer, type Scope, type TileOptions } from "../MeshLayer";
+import { MeshLayer, TERRAIN_CELLS, type Scope, type TileOptions } from "../MeshLayer";
+import { EDGE_UNITS, EXTENT } from "../tunnels/coarse";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildLifts, type Lift } from "./lifts";
 import { buildLiftMesh, LIFT_PARTS } from "./mesh";
@@ -10,6 +11,11 @@ import { LIFT_COLORS, liftFilter, type LiftKind, type LiftPart, type LiftPiece }
 const KNOWN_MAX = 300;
 /** A line this close (m) to a remembered lift is a part of it. */
 const SAME_M = 3;
+
+/** The ropes from afar may be so many cells of the drawn terrain behind it and still show: it is coarser than what they are built over. */
+const THROUGH_CELLS = 1.5;
+/** So many times as far as the points of a tile are off. */
+const CELL_COARSE = EXTENT / EDGE_UNITS / TERRAIN_CELLS;
 
 /** From this zoom of the map on the ropes are drawn as thick as they are built, below it thicker, or they would vanish. */
 const FULL_ZOOM = 17;
@@ -36,17 +42,21 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
     this.known = [];
   }
 
-  protected keyOf({ kind }: LiftPiece) {
-    return `${kind}${this.grow}`;
+  protected keyOf({ kind, coarse }: LiftPiece) {
+    return `${kind}${coarse === undefined ? this.grow : ""}`;
   }
 
   protected pieces(scope: Scope): LiftPiece[] {
     // In steps, so that not every little move of the map builds anew.
     this.grow = Math.max(1, 2 ** (FULL_ZOOM - Math.round(scope.map.getZoom() * 2) / 2));
-    const cut = this.cutter(scope);
-    return this.query(scope, liftFilter(this.options.kinds, this.options.tileZoom)).flatMap((feature) =>
-      cut(feature).map((piece) => ({ ...piece, ...this.lookOf(feature), kind: String(feature.properties?.subtype) as LiftKind })),
-    );
+    const { kinds, tileZoom } = this.options;
+    const wanted = liftFilter(kinds);
+    const cut = this.cutter(scope, wanted);
+    return this.query(scope, wanted, undefined, true).flatMap((feature) => {
+      const look = this.lookOf(feature);
+      const coarse = look.tileZoom < tileZoom ? { coarse: (EDGE_UNITS * this.tileM(scope, look.tileZoom)) / EXTENT } : {};
+      return cut(feature).map((piece) => ({ ...piece, ...look, ...coarse, kind: String(feature.properties?.subtype) as LiftKind }));
+    });
   }
 
   protected build(pieces: LiftPiece[], ground: Ground, scope: Scope): Float32Array {
@@ -68,7 +78,7 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
       return i >= 0;
     });
     if (loaded) {
-      const whole = lifts.filter((lift) => lift.whole);
+      const whole = lifts.filter((lift) => lift.whole && lift.coarse === undefined);
       const isSame = (a: Lift, b: Lift) => {
         const [p, q] = [b.supports[0], b.supports[b.supports.length - 1]];
         return a.kind === b.kind && isOn(a, [p.x, p.y]) && isOn(a, [q.x, q.y]);
@@ -77,13 +87,15 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
       this.known = [...others, ...whole.map((lift) => moved(lift, toMercator))].slice(-KNOWN_MAX);
     }
     const all = [...lifts, ...[...shown].map((i) => known[i])];
-    if (this.options.models !== false) return buildLiftMesh(all, this.grow);
+    const near = this.options.models === false ? [] : all.filter(({ coarse }) => coarse === undefined);
     const looks = looksAlong(pieces);
-    this.ribbons = all.map(({ kind, supports }) => {
-      const sides = sidesOf(supports);
-      const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
-      return { points, looks: looks(kind, supports), facing: true };
-    });
-    return new Float32Array(0);
+    this.ribbons = all
+      .filter((lift) => !near.includes(lift))
+      .map(({ kind, supports, coarse = 0 }) => {
+        const sides = sidesOf(supports);
+        const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
+        return { points, looks: looks(kind, supports), facing: true, farther: -THROUGH_CELLS * coarse * CELL_COARSE };
+      });
+    return buildLiftMesh(near, this.grow);
   }
 }

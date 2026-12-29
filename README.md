@@ -271,13 +271,14 @@ lifts_3d: {
   source: "mtk",                 // the default; a vector source of the style
   "source-layer": "road",        // the default
   types: ["cable_car", "gondola", "mixed_lift", "chair_lift", "goods"], // the default
-  tile_zoom: 14,                 // the default: lifts in coarser tiles stay lines
+  tile_zoom: 14,                 // the default: lifts in coarser tiles are only lines
   colors: { pylon: "hsl(225, 5%, 62%)", rope: "hsl(225, 5%, 45%)", cabin: "hsl(225, 6%, 42%)", window: "hsl(210, 12%, 84%)", chair: "hsl(225, 10%, 38%)" },
 }
 ```
 
 - **Kinds**, by the `subtype` of the features with `type: "aerialway"`: `cable_car` (lattice towers far apart, two large cabins), `gondola`, `mixed_lift` (cabins and chairs), `chair_lift` and `goods` (one rope, a crate). The drag lifts `drag_lift`, `t-bar`, `platter` and `j-bar` are only built when `types` names them: the styles show them with the pistes.
 - **Pylons are generic.** The tiles have no positions for them, so they stand where the terrain asks for them: as far apart as the kind allows while the ropes clear the ground, never in water. They do not look at roads and buildings.
+- **From afar**, in tiles below zoom 14 (`tile_zoom`), a lift is only the style's own lines, from station to station over the terrain, without pylons, ropes and cabins. They begin wherever the style shows the lift; the tiles have lifts from zoom 11 on. A lift that reaches into a tile from zoom 14 on is built all along.
 - A lift keeps its pylons when only a part of it is loaded any more. Below zoom 17 ropes, pylons and cabins are drawn thicker than they are built, so that a lift can still be made out.
 
 MapLibre ignores a diffed `setStyle` that changes nothing but the metadata. A scene that changes on its own, with the rest of the style unchanged, therefore never reaches the control that way: pass it with `setScene()` or use `setStyle` with `diff: false`.

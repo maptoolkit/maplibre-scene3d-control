@@ -876,6 +876,8 @@ describe("Scene3dControl", () => {
       const without = JSON.stringify(filterOf(map, "motorway")?.[2]);
       expect(without).toContain('"bridge"');
       expect(without).toContain('["gondola"]');
+      // In the tiles of every zoom.
+      expect(without.slice(without.indexOf('"aerialway"') - 60)).not.toContain('"zoom"');
       control.setEnabled(false);
       expect(filterOf(map, "motorway")).toEqual(own);
       expect(map.ids()).not.toContain("scene3d-lifts_3d");

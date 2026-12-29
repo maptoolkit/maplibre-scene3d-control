@@ -4,9 +4,9 @@ import type { Steps } from "../mesh";
 import type { TunnelNode, TunnelPiece } from "./types";
 
 /** Coordinates in a vector tile go from 0 to this. */
-const EXTENT = 4096;
+export const EXTENT = 4096;
 /** Two tiles round and simplify a line that they share, each on its own: at their edge its ends differ by up to this (units of the tile). */
-const EDGE_UNITS = 3;
+export const EDGE_UNITS = 3;
 /**
  * Below this zoom the tiles mark a way as a tunnel only if it is at least 4 px long (of 256 in a tile), while OSM splits
  * tunnels into several ways. So much (units) of one may be missing between two marked ones.

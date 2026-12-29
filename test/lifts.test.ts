@@ -66,6 +66,22 @@ describe("buildLifts", () => {
     expect(places(buildLifts([piece(1200, 0)], slope)[0])).toEqual(places(buildLifts([piece(0, 1200)], slope)[0]));
   });
 
+  it("joins what coarser tiles cut, whose points are off by more, and tells what is only a line", () => {
+    const parts = (cut: boolean): LiftPiece[] => [
+      piece(0, 1500, { coarse: 10, tileZoom: 11, cut: [false, cut], points: [[0, 0], [1500, 6]] }), // prettier-ignore
+      piece(1505, 3000, { coarse: 5, tileZoom: 12, cut: [cut, false] }),
+    ];
+    const [lift, ...others] = buildLifts(parts(true), slope);
+    expect(others).toHaveLength(0);
+    expect(lift).toMatchObject({ whole: true, coarse: 10 });
+    expect(lift.length).toBeCloseTo(3000, 0);
+    // A station that two lifts share lies on no edge.
+    expect(buildLifts(parts(false), slope)).toHaveLength(2);
+    // Where a part of it is in a finer tile, it is built.
+    const [first, second] = parts(true);
+    expect(buildLifts([first, { ...second, coarse: undefined }], slope)[0].coarse).toBeUndefined();
+  });
+
   it("keeps two lifts that share a station apart", () => {
     const other: Point[] = [
       [800, 0],

@@ -16,6 +16,9 @@ const REBUILD_PAUSE = 4;
 /** A rebuild in steps goes on for this long (ms) at a time, then the map gets its turn: less while it moves, for the frames in between. */
 const SLICE_MS = { moving: 12, still: 32 };
 
+/** MapLibre draws the terrain of a tile with so many cells to a side, less than its height at a point tells. */
+export const TERRAIN_CELLS = 128;
+
 /** The parts of a mesh in the order of their index in the vertices, with their colours. */
 export interface MeshStyle<Part extends string> {
   parts: readonly Part[];
@@ -646,6 +649,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     gl.bindVertexArray(this.vao!);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
+  }
+
+  /** The length (m) of a tile's side at a zoom, and of a cell of the terrain drawn in it. */
+  protected tileM({ fromMercator }: Scope, zoom: number) {
+    return fromMercator([1 / 2 ** zoom, 0])[0] - fromMercator([0, 0])[0];
+  }
+  protected cellM(scope: Scope, zoom: number) {
+    return this.tileM(scope, zoom) / TERRAIN_CELLS;
   }
 
   protected query(
