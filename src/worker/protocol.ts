@@ -76,6 +76,8 @@ export interface AddMessage {
   options: Record<string, unknown>;
   takeover: boolean;
   labels: boolean;
+  /** The source layer of the names that go with the lines. */
+  names?: string;
   landmarks?: string;
 }
 
@@ -121,4 +123,6 @@ export interface DoneMessage {
   error?: string;
 }
 
-export type FromWorker = (DoneMessage | { type: "ground"; cut: GroundCut } | { type: "labels"; labels: DeckLabels }) & { run: number };
+export type FromWorker = (
+  DoneMessage | { type: "ground"; cut: GroundCut } | { type: "labels"; labels: DeckLabels } | { type: "names"; cut?: GroundCut; labels?: DeckLabels }
+) & { run: number };

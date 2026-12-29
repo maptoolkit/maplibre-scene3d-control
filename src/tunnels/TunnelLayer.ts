@@ -1,5 +1,5 @@
 import type { FilterSpecification } from "maplibre-gl";
-import { longKinds, ofKinds, type Ground } from "../bridges/types";
+import { longKinds, ofKinds, typeOf, type Ground } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
 import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
@@ -115,6 +115,18 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
         ...(looks.some(isFar) ? { zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)) } : {}),
       }));
     yield;
+    const exaggeration = scope.map.getTerrain()?.exaggeration ?? 1;
+    this.naming = {
+      sort: "tunnels",
+      courses: tunnels.map(({ kind, stations, looks }) => ({
+        type: typeOf(kind),
+        zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)),
+        points: stations.map(({ x, y, base }) => ({ x, y, height: base * exaggeration })),
+      })),
+      roads: pieces.flatMap((piece) =>
+        isFar(piece) ? [] : [{ points: piece.points, properties: piece.properties, sourceLayer: this.options.sourceLayer, name: false, symbols: true }],
+      ),
+    };
     return buildTunnelMesh(this.options.models === false ? [] : tunnels);
   }
 

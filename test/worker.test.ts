@@ -146,7 +146,7 @@ function port(post = (f: () => void) => f()) {
 const setup = (post?: (f: () => void) => void) => {
   const scene = mapOf();
   const worker = port(post);
-  const events = { onGround: vi.fn(), onLabels: vi.fn() };
+  const events = { onGround: vi.fn(), onLabels: vi.fn(), onNames: vi.fn() };
   const remote = new RemoteBuilds(scene.map, () => worker.port, events);
   const add = () => remote.add("b", { message: { kind: "bridges", options: plain(options), takeover: true, labels: false } });
   add();

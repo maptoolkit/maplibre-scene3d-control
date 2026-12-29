@@ -24,7 +24,9 @@ import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK, type LandmarkOptions } from "./lan
 import { LiftLayer } from "./lifts/LiftLayer";
 import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart } from "./lifts/types";
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
-import { GroundLines } from "./groundLines";
+import { GroundLines, type GroundCut } from "./groundLines";
+import { canLiftSymbols, LineLabels } from "./lineLabels";
+import { Names } from "./names";
 import { keepTextures } from "./groundTextures";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
@@ -402,6 +404,10 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private landmarkLabels = false;
   /** The ways on the ground that the decks of the bridges take over beyond their ends. */
   private groundLines?: GroundLines;
+  /** What the ground keeps of the names along tunnels, far bridges and lifts, and the symbols that go up or down to these. */
+  private groundNames?: GroundLines;
+  private lineLabels?: LineLabels;
+  private names?: Names;
   /** Gives MapLibre back how it renews the ground, see `keepTextures`. */
   private dropTextures?: () => void;
   private takeover?: Takeover;
@@ -415,6 +421,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   private styleLines = new Map<string, { key: string; lines: StyleLines }>();
   /** Whether the style may have changed since they were read. */
   private staleLines = new Set<string>();
+  /** Counts the changes of the style. */
+  private styleCount = 0;
   private areaColor?: BridgeAreaColor;
   /** The worker that builds for the layers on the terrain. */
   private remote?: RemoteBuilds;
@@ -580,6 +588,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
 
   private onStyleData = () => {
     this.areaColor?.changed();
+    this.styleCount++;
     for (const name of this.styleLines.keys()) this.staleLines.add(name);
     this.syncWithStyle();
     this.syncAppLines();
@@ -612,6 +621,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.native.some((id) => !map.getLayer(id)) ||
       [...this.copies, ...this.labelLayers].some((id) => !map.getLayer(id)) ||
       this.groundLines?.intact === false ||
+      this.groundNames?.intact === false ||
+      this.lineLabels?.intact === false ||
       (usesBuildingsSource(this.scene) && !map.getSource(this.sourceId()))
     )
       this.restoreNative();
@@ -757,6 +768,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.copies = [];
       this.removeDeckLabels();
       this.groundLines?.remove();
+      this.groundNames?.remove();
+      this.lineLabels?.remove();
       // The new style brought its own values for the layers we adjust (the diff put them back); remember those.
       this.adjusted.clear();
       // Under the 3D layers with the same position again, as in a full build.
@@ -862,9 +875,19 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.remote ??= new RemoteBuilds(this.map!, () => new BuildWorker({ name: "scene3d" }), {
         onGround: (cut) => this.groundLines?.set(cut),
         onLabels: this.onDeckLabels,
+        onNames: this.onNames,
       });
     const takeover = (this.takeover = roads && new Takeover((cut) => this.groundLines?.set(cut)));
-    if (roads) this.groundLines = new GroundLines(this.map!, prefix, roads.source, roads.sourceLayer, () => this.lineLayersOf(roads), this.linesOf(roads));
+    if (roads)
+      this.groundLines = new GroundLines(
+        this.map!,
+        prefix,
+        roads.source,
+        roads.sourceLayer,
+        () => [...this.lineLayersOf(roads), ...this.symbolLayersOf(roads)],
+        this.layersOf(roads, true),
+      );
+    this.addNames(scene);
     const takeoverOf = ({ source, sourceLayer }: { source: string; sourceLayer: string }) =>
       source === roads?.source && sourceLayer === roads.sourceLayer ? takeover : undefined;
     if (tunnels_3d) {
@@ -879,6 +902,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
             ...options,
             lines: this.linesOf(options),
             takeover: takeoverOf(options),
+            names: this.namesFor(options),
             models: tunnels_3d.models,
             opacity,
             colors,
@@ -896,6 +920,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
             ...this.labelOptions(scene),
             landmarks: this.landmarkOptions(scene),
             takeover: takeoverOf(options),
+            names: this.namesFor(options),
             lines: this.linesOf(options),
             models: bridges_3d.models,
             colors: bridges_3d.colors,
@@ -908,7 +933,14 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       const options = liftsOf(scene);
       this.addTerrainLayer(lifts_3d.position, options, "lifts", liftFilter(options.kinds), () => {
         return new LiftLayer(
-          this.remoteFor("lifts", { id: `${prefix}lifts_3d`, ...options, lines: this.linesOf(options), models: lifts_3d.models, colors: lifts_3d.colors }),
+          this.remoteFor("lifts", {
+            id: `${prefix}lifts_3d`,
+            ...options,
+            lines: this.linesOf(options),
+            names: this.namesFor(options),
+            models: lifts_3d.models,
+            colors: lifts_3d.colors,
+          }),
         );
       });
     }
@@ -916,19 +948,102 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   }
 
   /** The options of a layer that has its mesh built by the worker, if there is one. */
-  private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions }>(
+  private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions; names?: Names }>(
     kind: BuildKind,
     options: T,
   ): T & { remote?: Remote } {
     const { remote } = this;
     if (!remote) return options;
-    const { id, takeover, onLabels, landmarks } = options;
+    const { id, takeover, onLabels, landmarks, names } = options;
     remote.add(id, {
-      message: { kind, options: plain(options), takeover: !!takeover, labels: !!onLabels, landmarks: landmarks?.source },
+      message: { kind, options: plain(options), takeover: !!takeover, labels: !!onLabels, names: names?.labelLayer, landmarks: landmarks?.source },
       shown: landmarks?.shown,
       decks: landmarks?.decks,
     });
     return { ...options, remote };
+  }
+
+  private onNames = ({ cut, labels }: { cut?: GroundCut; labels?: DeckLabels }) => {
+    if (!this.map || !this.styleReady()) return;
+    const building = this.building;
+    this.building = true; // copies of layers fire styledata
+    try {
+      if (labels) this.lineLabels?.set(labels);
+      if (cut) this.groundNames?.set(cut);
+    } finally {
+      this.building = building;
+    }
+  };
+
+  /** Where the names of the roads are, for the layers that draw them off the ground. */
+  private nameSource?: { source: string; sourceLayer: string; labelLayer: string };
+
+  private addNames(scene: Scene3dManifest) {
+    const map = this.map!;
+    this.nameSource = undefined;
+    if (!hasSymbolHeight() || !canLiftSymbols(map)) return;
+    const { source, sourceLayer } = scene.tunnels_3d ? tunnelsOf(scene) : scene.bridges_3d ? bridgesOf(scene) : liftsOf(scene);
+    if (!(scene.tunnels_3d || scene.bridges_3d || scene.lifts_3d) || !map.getSource(source)) return;
+    const labelLayer = scene.bridges_3d?.["label-layer"] ?? "road_label";
+    this.nameSource = { source, sourceLayer, labelLayer };
+    const names = { source, sourceLayer: labelLayer };
+    const both = [names, { source, sourceLayer }];
+    const prefix = this.options.idPrefix;
+    this.names = new Names(labelLayer, this.onNames);
+    this.groundNames = new GroundLines(map, prefix, source, labelLayer, () => this.symbolLayersOf(names), this.layersOf(names), "ground_names");
+    const layersOf = both.map((of) => this.layersOf(of));
+    this.lineLabels = new LineLabels(
+      map,
+      prefix,
+      () => both.flatMap((of) => this.symbolLayersOf(of)),
+      (look) => layersOf.flatMap((layers) => layers(look)),
+      ({ layout }) => spacingZooms(layout?.["symbol-spacing"]),
+    );
+  }
+
+  private namesFor({ source, sourceLayer }: { source: string; sourceLayer: string }) {
+    return source === this.nameSource?.source && sourceLayer === this.nameSource.sourceLayer ? this.names : undefined;
+  }
+
+  /** The style's layers with symbols along the lines of a source layer, as they are without us. */
+  private symbolLayersOf({ source, sourceLayer }: { source: string; sourceLayer: string }): SymbolLayerSpecification[] {
+    const own = (id: string, property: string, value: unknown) =>
+      this.groundNames?.ownOpacity(id, this.groundLines ? this.groundLines.ownOpacity(id, value, property) : value, property) ?? value;
+    return this.map!.getStyle().layers.flatMap((layer): SymbolLayerSpecification[] => {
+      if (layer.type !== "symbol" || layer.source !== source || layer["source-layer"] !== sourceLayer || layer.id.startsWith(this.options.idPrefix)) return [];
+      if (["point", undefined].includes(layer.layout?.["symbol-placement"] as string | undefined) || layer.layout?.visibility === "none") return [];
+      const adjusted = this.adjusted.get(`filter|${layer.id}|`);
+      const filter = (adjusted ? adjusted.value : layer.filter) as FilterSpecification | undefined;
+      if (isLegacyFilter(filter)) return [];
+      const paint: Record<string, unknown> = { ...layer.paint };
+      for (const property of ["text-opacity", "icon-opacity"]) {
+        if (!(property in paint)) continue;
+        paint[property] = own(layer.id, property, paint[property]);
+        if (paint[property] === undefined) delete paint[property];
+      }
+      const asStyled = { ...layer, filter, paint } as SymbolLayerSpecification;
+      if (!filter) delete asStyled.filter;
+      return [asStyled];
+    });
+  }
+
+  /** Which of the style's layers along a source layer draw a feature: those with symbols, and with `lines` those of lines as well. */
+  private layersOf(of: { source: string; sourceLayer: string }, lines = false): (look: { properties: Record<string, unknown>; tileZoom: number }) => string[] {
+    const lineLayers = lines ? this.linesOf(of) : undefined;
+    let known: { key: string; layers: StyleLines } | undefined;
+    let sheet: unknown;
+    return (look) => {
+      // Asked for many features in a row, and the style changes in between only with its layers' order or filters.
+      const now = this.styleCount;
+      if (sheet !== now) {
+        sheet = now;
+        // Only their filters matter.
+        const filters = this.symbolLayersOf(of).map(({ id, filter }) => ({ id, type: "line", source: of.source, ...(filter && { filter }) }));
+        const key = JSON.stringify(filters);
+        if (key !== known?.key) known = { key, layers: new StyleLines(filters as LineLayerSpecification[], this.map!.getGlobalState?.() ?? {}) };
+      }
+      return [...(lineLayers?.().layersOf(look) ?? []), ...known!.layers.layersOf(look)];
+    };
   }
 
   private labelOptions(scene: Scene3dManifest) {
@@ -1145,6 +1260,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       }
       this.addDeckLabels();
       this.groundLines?.apply();
+      this.groundNames?.apply();
+      this.lineLabels?.apply();
     } finally {
       this.building = building;
     }
@@ -1162,6 +1279,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       }
       this.replacedLines = [];
       this.removeDeckLabels();
+      this.groundNames?.remove();
+      this.lineLabels?.remove();
       // The roads on landmarks stay up there.
       if (!this.hasLandmarkRoads()) this.groundLines?.remove();
     } finally {
@@ -1267,8 +1386,15 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
         for (const { layer } of this.terrainLayers) this.removeLayer(layer);
         this.remote?.clear();
         this.removeDeckLabels();
-        if (this.styleReady()) this.groundLines?.remove();
-        else this.groundLines?.stop();
+        if (this.styleReady()) {
+          this.groundLines?.remove();
+          this.groundNames?.remove();
+          this.lineLabels?.remove();
+        } else {
+          this.groundLines?.stop();
+          this.groundNames?.stop();
+        }
+        this.lineLabels?.stop();
         for (const id of [...this.native, ...this.copies]) if (map.getLayer(id)) map.removeLayer(id);
         for (const id of [this.sourceId(), `${this.options.idPrefix}${DECK_LAYER}`]) if (map.getSource(id) && this.styleReady()) map.removeSource(id);
         if (restore && this.styleReady()) {
@@ -1287,7 +1413,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       this.terrainLayers = [];
       this.replacedLines = [];
       this.styleLines.clear();
-      this.groundLines = this.takeover = undefined;
+      this.groundLines = this.takeover = this.groundNames = this.lineLabels = this.names = undefined;
       this.decksSource = undefined;
       this.deckLabels = NO_LABELS;
       this.landmarkLabels = false;

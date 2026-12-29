@@ -5,7 +5,7 @@ import { EDGE_UNITS, EXTENT } from "../tunnels/coarse";
 import { looksAlong, sidesOf } from "../styleLines";
 import { buildLifts, type Lift } from "./lifts";
 import { buildLiftMesh, LIFT_PARTS } from "./mesh";
-import { LIFT_COLORS, liftFilter, type LiftKind, type LiftPart, type LiftPiece } from "./types";
+import { LIFT_COLORS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart, type LiftPiece } from "./types";
 
 /** Lifts remembered at most. */
 const KNOWN_MAX = 300;
@@ -19,6 +19,9 @@ const CELL_COARSE = EXTENT / EDGE_UNITS / TERRAIN_CELLS;
 
 /** From this zoom of the map on the ropes are drawn as thick as they are built, below it thicker, or they would vanish. */
 const FULL_ZOOM = 17;
+
+/** The names along a rope take it as so many straight parts between two pylons. */
+const ROPE_PARTS = 6;
 
 export interface LiftLayerOptions extends TileOptions {
   id: string;
@@ -96,6 +99,34 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
         const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
         return { points, looks: looks(kind, supports), facing: true, farther: -THROUGH_CELLS * coarse * CELL_COARSE };
       });
+    this.naming = {
+      sort: "lifts",
+      courses: all.map((lift) => ({ type: "aerialway", zoom: this.zoomOf(lift, scope), points: this.ropeOf(lift, scope) })),
+      roads: [],
+    };
     return buildLiftMesh(near, this.grow);
+  }
+
+  /** The zoom of the tiles a lift is from, by how far their points are off. */
+  private zoomOf({ coarse }: Lift, scope: Scope) {
+    return coarse === undefined ? this.options.tileZoom : Math.round(Math.log2((EDGE_UNITS * this.tileM(scope, 0)) / EXTENT / coarse));
+  }
+
+  /** The course of the ropes, as high as they are drawn. */
+  private ropeOf({ kind, supports, coarse }: Lift, scope: Scope) {
+    const exaggeration = scope.map.getTerrain()?.exaggeration ?? 1;
+    const { sag } = LIFT_PROFILES[kind];
+    return supports.flatMap((b, i) => {
+      if (!i) return [{ x: b.x, y: b.y, height: b.ground * exaggeration + b.height }];
+      const a = supports[i - 1];
+      // From afar they are drawn straight.
+      const n = coarse === undefined ? ROPE_PARTS : 1;
+      return Array.from({ length: n }, (_, k) => {
+        const t = (k + 1) / n;
+        const mix = (from: number, to: number) => from + (to - from) * t;
+        const hangs = coarse === undefined ? 4 * sag * (b.at - a.at) * t * (1 - t) : 0;
+        return { x: mix(a.x, b.x), y: mix(a.y, b.y), height: mix(a.ground, b.ground) * exaggeration + mix(a.height, b.height) - hangs };
+      });
+    });
   }
 }

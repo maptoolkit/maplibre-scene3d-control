@@ -160,7 +160,7 @@ describe("GroundLines", () => {
       off: (_: string, f: (e: unknown) => void) => void listeners.delete(f),
     };
     const lines = new StyleLines(style());
-    const ground = new GroundLines(map as unknown as MaplibreMap, "scene3d-", "mtk", "road", style, () => lines);
+    const ground = new GroundLines(map as unknown as MaplibreMap, "scene3d-", "mtk", "road", style, (look) => lines.layersOf(look));
     const fire = (e: object) => [...listeners].forEach((f) => f({ sourceId: "scene3d-ground_lines", ...e }));
     return { map, ground, hidden, fire, loaded: () => fire({ sourceDataType: "content" }), redrawn: () => redrawn };
   }
