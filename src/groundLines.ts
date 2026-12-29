@@ -1,7 +1,7 @@
-import type { GeoJSONSource, LineLayerSpecification, Map as MaplibreMap, MapSourceDataEvent } from "maplibre-gl";
+import type { GeoJSONSource, LineLayerSpecification, Map as MaplibreMap, MapSourceDataEvent, SymbolLayerSpecification } from "maplibre-gl";
 import { closest, Grid, type Bridge, type Station } from "./bridges/network";
 import type { Point } from "./bridges/types";
-import { isRouteLayer, type StyleLines } from "./styleLines";
+import { isRouteLayer } from "./styleLines";
 
 /** What of a way on the ground lies this close (m) to a deck and in its direction (cosine) is the same way. */
 const ON_WAY_M = 1.6;
@@ -74,13 +74,15 @@ export function above(stations: Station[], exaggeration: number): Point[][] {
   return out;
 }
 
-/** Finds the stretches of lines that run along one of `spans`. */
-export function cutter(spans: Point[][]): (line: Point[]) => { rest: Point[][]; cut: boolean } {
-  const segments = new Grid<{ a: Point; b: Point }>(CELL_M);
+/** Finds the stretches of lines that run along one of `spans`, `onWay` metres beside it at most. */
+export function cutter(spans: Point[][], onWay = ON_WAY_M): (line: Point[]) => { rest: Point[][]; cut: boolean } {
+  const cell = Math.max(CELL_M, onWay * 4);
+  const scrap = Math.max(SCRAP_M, onWay);
+  const segments = new Grid<{ a: Point; b: Point }>(cell);
   for (const span of spans)
     for (let i = 1; i < span.length; i++) {
       const [p, q] = [span[i - 1], span[i]];
-      const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / (CELL_M / 2)));
+      const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / (cell / 2)));
       const on = (k: number): Point => [p[0] + ((q[0] - p[0]) * k) / n, p[1] + ((q[1] - p[1]) * k) / n];
       for (let k = 0; k < n; k++) {
         const [a, b] = [on(k), on(k + 1)];
@@ -91,28 +93,55 @@ export function cutter(spans: Point[][]): (line: Point[]) => { rest: Point[][]; 
     const rest: Point[][] = [];
     let run: Point[] | undefined;
     let cut = false;
+    /** The parts of a segment that go, as fractions of it. */
+    const gone: [number, number][] = [];
     const end = () => {
       if (run && run.length > 1) rest.push(run);
       run = undefined;
     };
     for (let i = 1; i < line.length; i++) {
-      const [p, q] = [line[i - 1], line[i]];
-      const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
-      const d = Math.hypot(dx, dy);
+      // Asked for tens of thousands of segments, so nothing is made here that need not be.
+      const p = line[i - 1];
+      const q = line[i];
+      const dx = q[0] - p[0];
+      const dy = q[1] - p[1];
+      const d = Math.sqrt(dx * dx + dy * dy);
       if (!d) continue;
-      /** The parts of this segment that go, as fractions of it. */
-      const gone: [number, number][] = [];
-      const found = new Set<{ a: Point; b: Point }>();
-      const n = Math.max(1, Math.ceil(d / CELL_M));
-      for (let k = 0; k < n; k++) for (const s of segments.near(p[0] + (dx * (k + 0.5)) / n, p[1] + (dy * (k + 0.5)) / n)) found.add(s);
-      for (const { a, b } of found) {
-        const [ex, ey] = [b[0] - a[0], b[1] - a[1]];
-        if (Math.abs(dx * ex + dy * ey) < ALONG * d * Math.hypot(ex, ey)) continue;
-        const ts = [a, b].map((s) => ((s[0] - p[0]) * dx + (s[1] - p[1]) * dy) / (d * d));
-        const [from, to] = [Math.max(0, Math.min(...ts)), Math.min(1, Math.max(...ts))];
-        if (from >= to) continue;
-        const middle = (from + to) / 2;
-        if (closest([p[0] + dx * middle, p[1] + dy * middle], a, b).d < ON_WAY_M) gone.push([from, to]);
+      gone.length = 0;
+      const least = onWay * d;
+      const n = Math.max(1, Math.ceil(d / cell));
+      for (let k = 0; k < n; k++) {
+        const near = segments.near(p[0] + (dx * (k + 0.5)) / n, p[1] + (dy * (k + 0.5)) / n);
+        for (let j = 0; j < near.length; j++) {
+          const { a, b } = near[j];
+          // Most are beside the line with both ends: the cheapest question first.
+          const beside = dx * (a[1] - p[1]) - dy * (a[0] - p[0]);
+          const still = dx * (b[1] - p[1]) - dy * (b[0] - p[0]);
+          if ((beside >= least && still >= least) || (beside <= -least && still <= -least)) continue;
+          const ex = b[0] - a[0];
+          const ey = b[1] - a[1];
+          if (Math.abs(dx * ex + dy * ey) < ALONG * d * Math.sqrt(ex * ex + ey * ey)) continue;
+          const s = ((a[0] - p[0]) * dx + (a[1] - p[1]) * dy) / (d * d);
+          const e = ((b[0] - p[0]) * dx + (b[1] - p[1]) * dy) / (d * d);
+          const from = Math.max(0, Math.min(s, e));
+          const to = Math.min(1, Math.max(s, e));
+          if (from >= to) continue;
+          let known: [number, number] | undefined;
+          for (const g of gone) if (from <= g[1] && to >= g[0]) known = g;
+          if (known && from >= known[0] && to <= known[1]) continue;
+          const middle = (from + to) / 2;
+          if (closest([p[0] + dx * middle, p[1] + dy * middle], a, b).d >= onWay) continue;
+          if (!known) gone.push([from, to]);
+          else {
+            known[0] = Math.min(known[0], from);
+            known[1] = Math.max(known[1], to);
+          }
+        }
+      }
+      if (!gone.length) {
+        run ??= [p];
+        run.push(q);
+        continue;
       }
       gone.sort((x, y) => x[0] - y[0]);
       const at = (t: number): Point => (t <= 0 ? p : t >= 1 ? q : [p[0] + dx * t, p[1] + dy * t]);
@@ -131,7 +160,7 @@ export function cutter(spans: Point[][]): (line: Point[]) => { rest: Point[][]; 
     }
     end();
     const lengthOf = (points: Point[]) => points.reduce((sum, b, i) => (i ? sum + Math.hypot(b[0] - points[i - 1][0], b[1] - points[i - 1][1]) : 0), 0);
-    return cut ? { rest: rest.filter((points) => lengthOf(points) > SCRAP_M), cut } : { rest: [line], cut };
+    return cut ? { rest: rest.filter((points) => lengthOf(points) > scrap), cut } : { rest: [line], cut };
   };
 }
 
@@ -172,10 +201,18 @@ export function onceDrawn(map: MaplibreMap, source: string, done: () => void): (
   return stop;
 }
 
+/** What a layer of the style draws along the lines of the roads. */
+export type AlongLayer = LineLayerSpecification | SymbolLayerSpecification;
+/** The properties by which all that a layer draws vanishes. */
+const opacitiesOf = ({ type, layout }: AlongLayer): string[] =>
+  type === "line"
+    ? ["line-opacity"]
+    : [...(layout && "text-field" in layout ? ["text-opacity"] : []), ...(layout && "icon-image" in layout ? ["icon-opacity"] : [])];
+
 /**
  * Where a deck goes on along the ground beyond its bridge, the way under it would show a second time. A style layer
  * draws a feature of the tiles or it does not, never a part, and the features are long: those that run under a deck
- * become invisible, and copies of the style's layers draw what is left of them.
+ * become invisible, and copies of the style's layers draw what is left of them. The same goes for the names of roads.
  */
 export class GroundLines {
   private wanted: GroundCut = NO_CUT;
@@ -183,8 +220,8 @@ export class GroundLines {
   private hidden = new Set<number | string>();
   /** The style layers that have a copy. */
   private copied = new Set<string>();
-  /** The opacity the style gives its layers, and ours. */
-  private opacity = new Map<string, { own: unknown; ours: string }>();
+  /** The opacities the style gives its layers, and ours. */
+  private opacity = new Map<string, { id: string; property: string; own: unknown; ours: string }>();
   private waiting?: () => void;
 
   constructor(
@@ -193,8 +230,10 @@ export class GroundLines {
     private readonly source: string,
     private readonly sourceLayer: string,
     /** The style's layers with the filters they have without us. */
-    private readonly styleLayers: () => LineLayerSpecification[],
-    private readonly lines: () => StyleLines,
+    private readonly styleLayers: () => AlongLayer[],
+    /** Which of them draw a feature. */
+    private readonly layersOf: (look: { properties: Record<string, unknown>; tileZoom: number }) => string[],
+    private readonly name = "ground_lines",
   ) {}
 
   /** Whether it is about this source layer. */
@@ -203,7 +242,7 @@ export class GroundLines {
   }
 
   private get id() {
-    return `${this.prefix}ground_lines`;
+    return `${this.prefix}${this.name}`;
   }
 
   private copyOf(id: string) {
@@ -211,8 +250,8 @@ export class GroundLines {
   }
 
   /** The opacity the style gives a layer. */
-  ownOpacity(id: string, current: unknown): unknown {
-    const known = this.opacity.get(id);
+  ownOpacity(id: string, current: unknown, property = "line-opacity"): unknown {
+    const known = this.opacity.get(`${id}|${property}`);
     return known && known.ours === JSON.stringify(current) ? known.own : current;
   }
 
@@ -223,8 +262,8 @@ export class GroundLines {
 
   /** Whether all that was added is still there: a new style takes it away. */
   get intact(): boolean {
-    return [...this.opacity].every(
-      ([id, { ours }]) => this.map.getLayer(this.copyOf(id)) && JSON.stringify(this.map.getPaintProperty(id, "line-opacity" as never)) === ours,
+    return [...this.opacity.values()].every(
+      ({ id, property, ours }) => this.map.getLayer(this.copyOf(id)) && JSON.stringify(this.map.getPaintProperty(id, property as never)) === ours,
     );
   }
 
@@ -269,26 +308,27 @@ export class GroundLines {
    */
   private copyLayers() {
     const { map } = this;
-    const lines = this.lines();
     const drawn = new Set<string>();
     for (const properties of this.wanted.properties)
-      for (let tileZoom = 0; tileZoom <= MAX_ZOOM; tileZoom++) for (const id of lines.layersOf({ properties, tileZoom })) drawn.add(id);
+      for (let tileZoom = 0; tileZoom <= MAX_ZOOM; tileZoom++) for (const id of this.layersOf({ properties, tileZoom })) drawn.add(id);
     if ([...drawn].every((id) => this.copied.has(id))) return;
     const order = map.getLayersOrder();
     for (const layer of this.styleLayers()) {
       if (!drawn.has(layer.id) || this.copied.has(layer.id)) continue;
       this.copied.add(layer.id);
-      const own = layer.paint?.["line-opacity"];
-      const ours = unlessCut(own);
-      if (ours === undefined) continue;
-      const copy = { ...layer, id: this.copyOf(layer.id), source: this.id };
+      const paint = (layer.paint ?? {}) as Record<string, unknown>;
+      const opacities = opacitiesOf(layer).map((property) => ({ id: layer.id, property, own: paint[property], ours: unlessCut(paint[property]) }));
+      if (opacities.some(({ ours }) => ours === undefined)) continue;
+      const copy = { ...layer, id: this.copyOf(layer.id), source: this.id } as LineLayerSpecification;
       delete copy["source-layer"];
       if (!copy.filter) delete copy.filter;
       // The round end of a wide route would lie across its road, where that goes over onto the deck.
-      if (isRouteLayer(layer)) copy.layout = { ...layer.layout, "line-cap": "butt" };
+      if (layer.type === "line" && isRouteLayer(layer)) copy.layout = { ...layer.layout, "line-cap": "butt" };
       map.addLayer(copy, order[order.indexOf(layer.id) + 1]);
-      map.setPaintProperty(layer.id, "line-opacity", ours as never);
-      this.opacity.set(layer.id, { own, ours: JSON.stringify(ours) });
+      for (const { id, property, own, ours } of opacities) {
+        map.setPaintProperty(id, property as never, ours as never);
+        this.opacity.set(`${id}|${property}`, { id, property, own, ours: JSON.stringify(ours) });
+      }
     }
   }
 
@@ -303,9 +343,8 @@ export class GroundLines {
     const { map } = this;
     this.stop();
     for (const id of [...this.hidden]) this.hide(id, false);
-    for (const [id, { own, ours }] of this.opacity)
-      if (map.getLayer(id) && JSON.stringify(map.getPaintProperty(id, "line-opacity" as never)) === ours)
-        map.setPaintProperty(id, "line-opacity", own as never);
+    for (const { id, property, own, ours } of this.opacity.values())
+      if (map.getLayer(id) && JSON.stringify(map.getPaintProperty(id, property as never)) === ours) map.setPaintProperty(id, property as never, own as never);
     for (const id of this.copied) if (map.getLayer(this.copyOf(id))) map.removeLayer(this.copyOf(id));
     this.opacity.clear();
     this.copied.clear();

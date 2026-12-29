@@ -80,14 +80,21 @@ interface Stretch {
   to: number;
 }
 
-/** Where on a bridge which lines run along it. Equal lines one behind the other are one. `across` gets where the name of another one crosses it. */
-function stretches(
-  bridge: Bridge,
-  segments: Grid<{ a: Point; b: Point; line: LabelLine; key: number }>,
-  across: (from: Station, to: Station, t: number) => void,
+/** Stretches of label lines; equal lines have the same key. */
+export type LabelSegments = Grid<{ a: Point; b: Point; line: LabelLine; key: number }>;
+
+/**
+ * Where on the course of a road, given by its stations and `type`, which lines run along it, `onLine` metres beside it at
+ * most. Equal lines one behind the other are one, up to `gap` stations apart. `across` gets where the name of another one crosses it.
+ */
+export function stretches<S extends { x: number; y: number }>(
+  stations: S[],
+  type: string,
+  segments: LabelSegments,
+  across?: (from: S, to: S, t: number) => void,
+  onLine = ON_LINE_M,
+  gap = 1,
 ): Stretch[] {
-  const { stations } = bridge;
-  const type = typeOf(bridge.kind);
   const open = new Map<number, Stretch>();
   const out: Stretch[] = [];
   for (let i = 1; i < stations.length; i++) {
@@ -105,17 +112,17 @@ function stretches(
       // Routes have no type and run on roads and paths alike.
       const isOwn = own === undefined || own === type;
       // The cheap question first: hardly any crosses here.
-      const t = line.name ? crossing(a, b, p, q) : undefined;
+      const t = across && line.name ? crossing(a, b, p, q) : undefined;
       if (!isOwn && t === undefined) continue;
       const cos = ((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / (d * Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
       if (Math.abs(cos) < ALONG) {
-        if (t !== undefined && (t < 1 || i === stations.length - 1)) across(s, e, t);
+        if (t !== undefined && (t < 1 || i === stations.length - 1)) across!(s, e, t);
         continue;
       }
-      if (!isOwn || closest(middle, a, b).d > ON_LINE_M) continue;
+      if (!isOwn || closest(middle, a, b).d > onLine) continue;
       const id = key * 2 + +(cos < 0);
       const last = open.get(id);
-      if (last && last.to >= i - 1) last.to = i;
+      if (last && last.to >= i - gap) last.to = i;
       else {
         const stretch = { line, reversed: cos < 0, from: i - 1, to: i };
         open.set(id, stretch);
@@ -152,7 +159,7 @@ export function* deckLabelSteps(bridges: Bridge[], lines: LabelLine[], { toLngLa
   };
   const step = metres(SPACING_PX, DENSEST_ZOOM);
 
-  const segments = new Grid<{ a: Point; b: Point; line: LabelLine; key: number }>(24);
+  const segments: LabelSegments = new Grid(24);
   /** Equal lines have the same number. */
   const keys = new Map<string, number>();
   for (const line of lines) {
@@ -236,7 +243,7 @@ export function* deckLabelSteps(bridges: Bridge[], lines: LabelLine[], { toLngLa
       block([s.x + (e.x - s.x) * t, s.y + (e.y - s.y) * t], height, Math.min(DENSEST_ZOOM, Math.max(1, zoom)));
     };
     let labelled = false;
-    for (const { line, reversed, from, to } of stretches(bridge, segments, blockName)) {
+    for (const { line, reversed, from, to } of stretches(stations, typeOf(bridge.kind), segments, blockName)) {
       labelled = true;
       const [start, end] = [stations[from].at, stations[to].at];
       const add = (what: string, at: number, reach: number, zoom: number) => {

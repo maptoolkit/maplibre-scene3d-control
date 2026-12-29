@@ -6,6 +6,8 @@ import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
 import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
 import { ribbonBoxesOf, RibbonRenderer } from "./RibbonRenderer";
+import type { NameCourse, Names, NameSort, NameTiles } from "./names";
+import type { LabelLine } from "./bridges/labels";
 import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
 import type { Built } from "./worker/protocol";
 
@@ -37,6 +39,8 @@ export interface TileOptions {
   tileZoom: number;
   /** The style's own lines of these tiles, for what is drawn as the style draws it. */
   lines?: () => StyleLines;
+  /** Takes the names and shields along what is drawn off the ground; shared by the layers of the same roads. */
+  names?: Names;
   /** `false`: only the lines of the style over and under the terrain, nothing built around them. */
   models?: boolean;
   /** Builds the mesh elsewhere. */
@@ -491,13 +495,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
 
   /** In a worker: where a build goes instead of onto the map. */
   private onBuilt?: (built: Built) => void;
-  /** Builds for a map elsewhere, of which `map` is a view; whether there was anything to do. */
-  buildFor(map: MaplibreMap): { built?: Built; made: (courses: boolean) => unknown } {
+  /** Builds for a map elsewhere, of which `map` is a view; whether there was anything to do. `rest` does what the mesh need not wait for. */
+  buildFor(map: MaplibreMap): { built?: Built; made: (courses: boolean) => unknown; rest: () => void } {
     let built: Built | undefined;
     this.map = map;
     this.onBuilt = (result) => (built = result);
-    finish(this.rebuild());
-    return { built, made: (courses) => this.made?.(courses) };
+    const work = this.rebuild();
+    while (!built && !work.next().done);
+    return { built, made: (courses) => this.made?.(courses), rest: () => finish(work) };
   }
 
   protected schedule = () => {
@@ -585,6 +590,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       this.asked.every(({ at, height }) => Object.is(rounded(elevation(map, at)), height))
     ) {
       this.settle?.(scope, false);
+      this.tiles.names?.settle(false, scope, this.nameTiles(scope));
       return;
     }
     this.key = key;
@@ -619,6 +625,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const result: Built = { mesh, boxes, ribbons, ribbonBoxes, origin: [origin.x, origin.y], flat };
     if (this.onBuilt) this.onBuilt(result);
     else this.put(result, lines);
+    // Last, so that nothing waits for them.
+    const { names } = this.tiles;
+    if (!names || !this.naming) return;
+    yield;
+    const { sort, courses, roads } = this.naming;
+    yield* names.build(this.id, sort, courses, roads, scope, this.nameTiles(scope));
+    yield;
+    names.settle(true, scope, this.nameTiles(scope));
   }
 
   /** Puts a build on the map; `made` comes with one from elsewhere. */
@@ -679,6 +693,19 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       queries.set(key, found);
     }
     return found;
+  }
+
+  /** The lines of the last build that take names with them. */
+  protected naming?: { sort: NameSort; courses: NameCourse[]; roads: LabelLine[] };
+
+  /** The tiles for {@link Names}. */
+  protected nameTiles(scope: Scope): NameTiles {
+    return {
+      sourceLayer: this.tiles.sourceLayer,
+      query: (filter, sourceLayer, anyZoom) => this.query(scope, filter, sourceLayer, anyZoom),
+      cut: this.cutter(scope),
+      tileM: (zoom) => this.tileM(scope, zoom),
+    };
   }
 
   /** What the style's layers may ask of a feature. */

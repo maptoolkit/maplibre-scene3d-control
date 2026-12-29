@@ -1,5 +1,6 @@
 import { BridgeLayer } from "../bridges/BridgeLayer";
 import { LandmarkLayer } from "../landmarks/LandmarkLayer";
+import { Names } from "../names";
 import { LiftLayer } from "../lifts/LiftLayer";
 import type { MeshLayer, Piece } from "../MeshLayer";
 import { Takeover } from "../RoadLayer";
@@ -24,6 +25,8 @@ export class Builder {
   private readonly mirror = new Mirror();
   private readonly layers = new Map<string, Known>();
   private takeover = this.newTakeover();
+  /** By the source layer of the names. */
+  private names = new Map<string, Names>();
   private lines?: { id: number; lines: StyleLines; given: number };
   private readonly allLines = new Map<number, NonNullable<Builder["lines"]>>();
 
@@ -47,10 +50,17 @@ export class Builder {
       this.run = message.run;
       this.layers.clear();
       this.takeover = this.newTakeover();
+      this.names.clear();
     } else this.build(message);
   }
 
-  private add({ id, kind, options, takeover, labels, landmarks }: AddMessage) {
+  private namesOf(labelLayer: string) {
+    let names = this.names.get(labelLayer);
+    if (!names) this.names.set(labelLayer, (names = new Names(labelLayer, (names) => this.post({ type: "names", ...names }))));
+    return names;
+  }
+
+  private add({ id, kind, options, takeover, labels, names, landmarks }: AddMessage) {
     const known: Known = { layer: undefined as never, gaveCourses: true };
     const all = {
       ...options,
@@ -58,6 +68,7 @@ export class Builder {
       lines: () => this.lines?.lines,
       takeover: takeover ? this.takeover : undefined,
       onLabels: labels ? (labels: Extract<FromWorker, { type: "labels" }>["labels"]) => this.post({ type: "labels", labels }) : undefined,
+      names: names === undefined ? undefined : this.namesOf(names),
       landmarks: landmarks && { source: landmarks, shown: () => !!known.asked?.shown, decks: () => known.asked?.decks },
     } as never;
     known.layer = (kind === "bridges"
@@ -73,6 +84,7 @@ export class Builder {
   private build(message: BuildMessage) {
     const { id, courses } = message;
     const start = performance.now();
+    let isDone = false;
     try {
       const known = this.layers.get(id)!;
       known.asked = message;
@@ -84,7 +96,7 @@ export class Builder {
         }
       }
       this.lines = message.lines === undefined ? undefined : this.allLines.get(message.lines);
-      const { built, made } = known.layer.buildFor(this.mirror.map!);
+      const { built, made, rest } = known.layer.buildFor(this.mirror.map!);
       if (built) known.gaveCourses = courses;
       const isLate = !built && courses && !known.gaveCourses;
       if (isLate) known.gaveCourses = true;
@@ -95,7 +107,10 @@ export class Builder {
         { type: "done", id, built, made: built || isLate ? made(courses) : undefined, took: performance.now() - start, lines: lines?.id, rows },
         built ? [built.mesh, ...[built.boxes, built.ribbons, built.ribbonBoxes].flatMap((data) => (data ? [data.buffer as ArrayBuffer] : []))] : [],
       );
+      isDone = true;
+      rest();
     } catch (error) {
+      if (isDone) return console.error(error);
       this.post({ type: "done", id, took: 0, rows: [], error: String((error as Error)?.stack ?? error) });
     }
   }

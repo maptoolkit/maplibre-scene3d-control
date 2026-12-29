@@ -16,6 +16,7 @@ export interface RemoteLayer {
 export interface RemoteEvents {
   onGround: (cut: GroundCut) => void;
   onLabels: (labels: DeckLabels) => void;
+  onNames: (names: { cut?: GroundCut; labels?: DeckLabels }) => void;
 }
 
 /** What it needs of a `Worker`. */
@@ -137,6 +138,7 @@ export class RemoteBuilds implements Remote {
     if (message.run !== this.run) return;
     if (message.type === "ground") this.events.onGround(message.cut);
     else if (message.type === "labels") this.events.onLabels(message.labels);
+    else if (message.type === "names") this.events.onNames(message);
     else {
       const { id, built, made, took, rows, error } = message;
       if (error !== undefined) {

@@ -30,6 +30,7 @@ import {
   PLATFORM_FILTER,
   STAIRS_FILTER,
   STRUCTURE_AREA_FILTER,
+  typeOf,
   structureOf,
   type BridgeColors,
   type BridgeKind,
@@ -212,6 +213,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       this.built = [];
       yield* this.label([], [], scope, this.options);
     }
+    this.naming = { sort: "bridges", courses: [], roads: [] };
     if (decks.length === pieces.length) return mesh;
     yield;
     yield* this.buildLines(
@@ -241,6 +243,15 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       (kind, x, y) => deckAt([x, y]) ?? recall(kind, x, y),
       (zoom) => this.tileM(scope, zoom),
     );
+    this.naming = {
+      sort: "bridges",
+      courses: lines.map(({ kind, stations, looks }) => ({
+        type: typeOf(kind),
+        zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)),
+        points: stations.map(({ x, y, base }) => ({ x, y, height: base * exaggeration })),
+      })),
+      roads: [],
+    };
     let made = 0;
     for (const { kind, ramp, stations, looks, open } of lines) {
       if (made > STEP_STATIONS) {
