@@ -6,7 +6,7 @@ import { buildMesh, meshSteps } from "../src/bridges/mesh";
 import { finish, VERTEX_FLOATS } from "../src/mesh";
 import { shipRoom } from "../src/bridges/fairways";
 import { bridgeSteps, buildBridges, Grid, rising } from "../src/bridges/network";
-import { BRIDGE_PROFILES, bridgeFilter, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
+import { BRIDGE_PROFILES, bridgeFilter, deckFilter, hasDeck, kindOf, type BridgeKind, type BridgePiece, type Point, type Road } from "../src/bridges/types";
 
 /** A valley across x: 100 m high on both sides, 60 m deep between x = 0 and 400. */
 const valley = (x: number) => (x <= 0 || x >= 400 ? 100 : 100 - 60 * Math.sin((Math.PI * x) / 400));
@@ -1157,12 +1157,24 @@ describe("Grid", () => {
 });
 
 describe("bridgeFilter", () => {
-  it("takes the kinds of long bridges from tiles one zoom coarser", () => {
-    const { filter } = featureFilter(bridgeFilter(["motorway", "railway", "minor"], 14, true), "filter");
-    const taken = (type: string, zoom: number) => filter({ zoom } as never, { type: 2, properties: { type, subtype: "rail", crossing: "bridge" } } as never);
-    expect([12, 13, 14].map((zoom) => taken("motorway", zoom))).toEqual([false, true, true]);
-    expect([12, 13, 14].map((zoom) => taken("railway", zoom))).toEqual([false, true, true]);
-    expect([12, 13, 14].map((zoom) => taken("minor", zoom))).toEqual([false, false, true]);
+  const kinds = ["motorway", "railway", "secondary", "minor"] as const;
+  const takenBy = (spec: ReturnType<typeof bridgeFilter>) => {
+    const { filter } = featureFilter(spec, "filter");
+    return (type: string) =>
+      [6, 12, 13, 14].filter((zoom) => filter({ zoom } as never, { type: 2, properties: { type, subtype: "rail", crossing: "bridge" } } as never));
+  };
+
+  it("takes the kinds of long bridges from all tiles, unless the map is a globe", () => {
+    const far = takenBy(bridgeFilter(kinds, 14, true));
+    expect(kinds.map(far)).toEqual([[6, 12, 13, 14], [6, 12, 13, 14], [6, 12, 13, 14], [14]]);
+    const globe = takenBy(bridgeFilter(kinds, 14, false));
+    for (const kind of kinds) expect(globe(kind)).toEqual([14]);
+  });
+
+  it("has decks in the finest tiles, for the first kinds one zoom earlier", () => {
+    const decks = takenBy(deckFilter(kinds, 14));
+    expect(kinds.map(decks)).toEqual([[13, 14], [13, 14], [14], [14]]);
+    for (const kind of kinds) expect(decks(kind)).toEqual([6, 12, 13, 14].filter((zoom) => hasDeck(kind, zoom, 14)));
   });
 });
 

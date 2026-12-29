@@ -26,6 +26,9 @@ const NEIGHBOURS = [
   [-1, -1],
 ];
 
+/** MapLibre draws the terrain of a tile with so many cells to a side, less than its height at a point tells. */
+const TERRAIN_CELLS = 128;
+
 /** What of the roads is neither bridge nor tunnel. */
 const ON_GROUND = [
   "all",
@@ -116,6 +119,11 @@ export class Takeover {
   }
 }
 
+/** What a build of roads notes beside its mesh. */
+export interface RoadsMade {
+  courses?: DeckCourse[];
+}
+
 /** What bridges and tunnels share: the roads on the ground around them, and heights that hold when an end goes out of view. */
 export abstract class RoadLayer<Part extends string, P extends Piece> extends MeshLayer<Part, P> {
   /** Heights seen so far, by kind and place. */
@@ -130,6 +138,14 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
 
   private place({ toMercator }: Scope, x: number, y: number) {
     return toMercator([x, y]).map((v) => Math.floor(v / MEMORY_CELL));
+  }
+
+  /** The length (m) of a tile's side at a zoom, and of a cell of the terrain drawn in it. */
+  protected tileM({ fromMercator }: Scope, zoom: number) {
+    return fromMercator([1 / 2 ** zoom, 0])[0] - fromMercator([0, 0])[0];
+  }
+  protected cellM(scope: Scope, zoom: number) {
+    return this.tileM(scope, zoom) / TERRAIN_CELLS;
   }
 
   /** The height remembered for a kind at a point. */
@@ -210,8 +226,22 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
     return this.shown ? this.drawnCourses : [];
   }
 
-  /** Called when other decks are on the map. */
-  onDecks?: () => void;
+  private onDecks?: () => void;
+  /** Calls `onDecks` when other decks are on the map. A build elsewhere gives them only from now on. */
+  watchDecks(onDecks: () => void) {
+    this.onDecks = onDecks;
+    if (this.tiles.remote) this.schedule();
+  }
+
+  protected wantsCourses() {
+    return !!this.onDecks;
+  }
+  protected made(courses: boolean): RoadsMade {
+    return { courses: courses ? this.courses : undefined };
+  }
+  protected take({ courses = [] }: RoadsMade) {
+    this.courses = courses;
+  }
 
   protected drawn() {
     this.drawnCourses = this.courses;

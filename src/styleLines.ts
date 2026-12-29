@@ -2,6 +2,7 @@ import { featureFilter, normalizePropertyExpression, type StylePropertySpecifica
 import type { LineLayerSpecification } from "maplibre-gl";
 import { closest, Grid } from "./bridges/network";
 import type { Point } from "./bridges/types";
+import { finish, type Steps } from "./mesh";
 
 /** What a style says of a feature: its properties and the zoom of its tile. */
 export interface Look {
@@ -115,11 +116,11 @@ export class StyleLines {
   readonly hasRoutes: boolean;
 
   constructor(
-    layers: LineLayerSpecification[],
-    private readonly globalState: Record<string, unknown> = {},
+    readonly spec: LineLayerSpecification[],
+    readonly globalState: Record<string, unknown> = {},
   ) {
     const keys = new Set<string>();
-    const drawn = layers.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
+    const drawn = spec.filter(({ paint, layout }) => layout?.visibility !== "none" && !paint?.["line-pattern"] && !paint?.["line-gradient"]);
     this.hasRoutes = drawn.some(isRouteLayer);
     const json = JSON.stringify(drawn);
     this.usesState = json.includes('"global-state"');
@@ -186,6 +187,14 @@ export class StyleLines {
     return this.entries.length;
   }
 
+  /** The rows from one on, and the way to give them to lines of the same layers in another thread. */
+  rowsFrom(row: number): { layer: number; look: Look }[] {
+    return this.entries.slice(row);
+  }
+  addRows(rows: { layer: number; look: Look }[]) {
+    this.entries.push(...rows);
+  }
+
   /**
    * How every row looks at a zoom, lengths in metres on the ground: premultiplied colour | outer edge, inner edge (a gap),
    * blur, offset | dashes and gaps in turn | sum of these, 1 for round caps, 1 for a shadow or glow that is mostly blur.
@@ -230,7 +239,7 @@ export class StyleLines {
   }
 }
 
-/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise, 1 on a deck as wide as the lines. */
+/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise or `farther`, 1 on a deck as wide as the lines. */
 export const RIBBON_FLOATS = 12;
 
 /** A line's course: `side` points to its left, as long as it takes for the line to keep its width in a bend. */
@@ -251,6 +260,8 @@ export interface Ribbon {
   reach?: number;
   /** On a deck that is as wide as the lines: only shadows and glows are left out. */
   whole?: boolean;
+  /** How much farther away (m) its depth is than its place: under the ground, where the terrain is too coarse to tell. */
+  farther?: number;
   /** Turned to the viewer all along, not lying flat: a line in the air, which would vanish when seen from the side. */
   facing?: boolean;
 }
@@ -272,8 +283,32 @@ export function sidesOf(line: { x: number; y: number }[]): Point[] {
   });
 }
 
+/** A line may be this far (m) from the height of a station that is left out. */
+const LEVEL_M = 0.1;
+/** The stations that a line needs: where it bends, up or to the side, or looks different. */
+export function bendsOf<S extends { x: number; y: number; at: number; base: number }>(stations: S[], looks: Look[]): { stations: S[]; looks: Look[] } {
+  const kept = [stations[0]];
+  const of: Look[] = [];
+  for (let i = 1; i < stations.length; i++) {
+    const [a, b, c] = [kept[kept.length - 1], stations[i], stations[i + 1]];
+    if (c && looks[i] === looks[i - 1]) {
+      const t = (b.at - a.at) / (c.at - a.at || 1);
+      const off = (key: "x" | "y" | "base") => Math.abs(a[key] + (c[key] - a[key]) * t - b[key]);
+      if (off("x") < LEVEL_M && off("y") < LEVEL_M && off("base") < LEVEL_M) continue;
+    }
+    kept.push(b);
+    of.push(looks[i - 1]);
+  }
+  return { stations: kept, looks: of };
+}
+
+/** The vertices of {@link ribbonSteps}, in one go. */
+export const buildRibbons = (ribbons: Ribbon[], lines: StyleLines): Float32Array => finish(ribbonSteps(ribbons, lines));
+
+/** So many stretches of ribbons are built at a time. */
+const STEP_STRETCHES = 5000;
 /** One vertex list for all ribbons, see RIBBON_FLOATS; triangles, in the order in which the style draws its layers. */
-export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array {
+export function* ribbonSteps(ribbons: Ribbon[], lines: StyleLines): Steps<Float32Array> {
   /** By layer: which stretch of which ribbon, and the row it is drawn with. */
   const byLayer = new Map<number, number[]>();
   /** How much the line rises per metre at each point, the same for the stretches that meet there. */
@@ -284,11 +319,19 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
     }),
   );
   let stretches = 0;
-  ribbons.forEach(({ points, looks }, r) => {
+  let asked = 0;
+  for (const [r, { points, looks }] of ribbons.entries()) {
+    if (stretches - asked > STEP_STRETCHES) {
+      asked = stretches;
+      yield;
+    }
+    let last: Look | undefined;
+    let rows: number[] = [];
     for (let i = 1; i < points.length; i++) {
       const look = looks[i - 1];
       if (!look) continue;
-      for (const line of lines.linesOf(look)) {
+      if (look !== last) rows = lines.linesOf((last = look));
+      for (const line of rows) {
         const order = lines.orderOf(line);
         let found = byLayer.get(order);
         if (!found) byLayer.set(order, (found = []));
@@ -296,13 +339,16 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
         stretches++;
       }
     }
-  });
+  }
+  yield;
   const out = new Float32Array(stretches * 6 * RIBBON_FLOATS);
   let n = 0;
+  let built = 0;
   for (const [, found] of [...byLayer].sort(([a], [b]) => a - b))
     for (let k = 0; k < found.length; k += 3) {
+      if (++built % STEP_STRETCHES === 0) yield;
       const [r, i, line] = [found[k], found[k + 1], found[k + 2]];
-      const { points, reach = 0, whole, facing } = ribbons[r];
+      const { points, reach = 0, whole, facing, farther = 0 } = ribbons[r];
       const [a, b] = [i - 1, i];
       for (const [j, s] of [
         [a, -1],
@@ -323,7 +369,7 @@ export function buildRibbons(ribbons: Ribbon[], lines: StyleLines): Float32Array
         out[n++] = s;
         out[n++] = line;
         out[n++] = facing ? -1 : reach;
-        out[n++] = rises[r][j];
+        out[n++] = facing ? rises[r][j] : farther;
         out[n++] = whole ? 1 : 0;
       }
     }
