@@ -95,10 +95,10 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     this.ribbons = tunnels.map((tunnel) => {
       const zoom = Math.min(...tunnel.looks.map(({ tileZoom }) => tileZoom));
       const isNear = zoom >= this.options.tileZoom;
-      const { stations, looks } = isNear ? tunnel : bendsOf(tunnel.stations, tunnel.looks);
+      const { stations, looks } = isNear ? tunnel : bendsOf(tunnel.stations, tunnel.looks, true);
       const sides = sidesOf(stations);
       const farther = isNear ? 0 : this.cellM(scope, zoom) * BELOW_CELLS;
-      return { points: stations.map(({ x, y, at, base }, i) => ({ x, y, at, base, side: sides[i], offset: 0 })), looks, farther };
+      return { points: stations.map(({ x, y, at, base, ground }, i) => ({ x, y, at, base, ground, side: sides[i], offset: 0 })), looks, farther };
     });
     yield;
     this.courses = tunnels

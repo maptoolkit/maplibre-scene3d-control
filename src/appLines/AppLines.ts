@@ -16,7 +16,7 @@ import type { Point } from "../bridges/types";
 import { viewAround } from "../globe";
 import { onceDrawn } from "../groundLines";
 import { linesOf } from "../MeshLayer";
-import { RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
+import { groundOf, RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
 import { buildRibbons, idInTile, sidesOf, StyleLines, type Ribbon } from "../styleLines";
 import { symbolsOn } from "./symbols";
 import { boxOf, OnDecks, type Box, type DeckCourse, type LiftedPoint, type Placed } from "./onDecks";
@@ -204,6 +204,8 @@ export class AppLines implements CustomLayerInterface {
       latitude: this.origin.toLngLat().lat,
       globalState: map.getGlobalState?.() ?? {},
       opacity: 1,
+      centre: map.getCenterElevation(),
+      ground: groundOf(map),
       ...how,
     });
   }
@@ -390,16 +392,17 @@ export class AppLines implements CustomLayerInterface {
         const coordinates = placed.flatMap((parts, k) => {
           if (!parts) return [lines[k]];
           const { unit, farther } = frame;
-          const inMetres = ({ x, y, at, base, offset }: LiftedPoint): LiftedPoint => ({
+          const inMetres = ({ x, y, at, base, offset, ground }: LiftedPoint): LiftedPoint => ({
             x: x * unit,
             y: y * unit,
             at: at * unit,
             base: base * unit,
             offset: offset * unit,
+            ground: ground * unit,
           });
           const draw = (to: Ribbon[], points: LiftedPoint[]) => {
             const sides = sidesOf(points);
-            const metres = points.map((point, j) => ({ ...inMetres(point), side: sides[j] }));
+            const metres = points.map((point, j) => ({ ...inMetres(point), side: sides[j], ...(to !== buried && { ground: undefined }) }));
             to.push({ points: metres, looks: points.slice(1).map(() => look), farther: to === buried ? farther : -farther / 2 });
             cuts.push([i, k, Math.round(points[0].at), Math.round(points[points.length - 1].at)]);
           };

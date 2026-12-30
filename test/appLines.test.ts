@@ -70,6 +70,7 @@ function setup({
     isSourceLoaded: () => true,
     setFeatureState: () => {},
     getCenter: () => ({ lng: 0.002, lat: 0 }),
+    getCenterElevation: () => 0,
     getZoom: () => 16,
     getTerrain: () => ({ source: "dem", exaggeration: 1 }),
     triggerRepaint: () => {},

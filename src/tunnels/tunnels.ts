@@ -41,6 +41,15 @@ const LONG_M = 150;
 /** A network is one if so much of its length is below a rise: the passages of a station reach below a bank here and there. */
 const UNDER_SHARE = 0.3;
 const CELL_M = 24;
+/**
+ * A tile whose ground is out of view does not load, although a deep tunnel below it may be in view. Two ends that lie this
+ * close (m) across it and point at each other within these angles (rad), the second one off a common arc, are one tunnel.
+ */
+const GAP_M = 2500;
+const GAP_TURN = 0.45;
+const GAP_OFF = 0.1;
+/** The direction of an end is that of its last metres. */
+const HEADING_M = 20;
 
 export interface TunnelStation {
   x: number;
@@ -84,6 +93,30 @@ const goesOnAs = (tunnel: string, way?: string) => way === tunnel || ((tunnel ==
 
 const distance = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
+/** Which way (rad) a line goes on from its start / its end. */
+function headingOf(points: Point[], end: boolean) {
+  const from = end ? [...points].reverse() : points;
+  const back = from.find((p) => distance(p, from[0]) > HEADING_M) ?? from[from.length - 1];
+  return Math.atan2(from[0][1] - back[1], from[0][0] - back[0]);
+}
+
+const turnOf = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** An arc from one point to another that leaves in the one direction (rad) and arrives in the other. */
+function arc(a: Point, leaving: number, b: Point, arriving: number): Point[] {
+  const turn = turnOf(leaving, arriving);
+  if (Math.abs(turn) < 0.02) return [a, b];
+  // The tangents meet halfway, each on its own side: the middle of them is the control point of a parabola.
+  const reach = distance(a, b) / 2;
+  const mid = (i: 0 | 1, f: typeof Math.cos) => (a[i] + f(leaving) * reach + b[i] - f(arriving) * reach) / 2;
+  const [x, y] = [mid(0, Math.cos), mid(1, Math.sin)];
+  return Array.from({ length: 9 }, (_, i) => {
+    const t = i / 8;
+    const at = (from: number, over: number, to: number) => (1 - t) ** 2 * from + 2 * t * (1 - t) * over + t * t * to;
+    return [at(a[0], x, b[0]), at(a[1], y, b[1])];
+  });
+}
+
 /** The pieces of the tiles as whole lines between their ends and forks. */
 function join(pieces: TunnelPiece[]) {
   const nodes: { point: Point; family: string; lines: Set<number>; open: boolean; apart?: boolean }[] = [];
@@ -109,6 +142,32 @@ function join(pieces: TunnelPiece[]) {
       nodes[n].open ||= !!open?.[i];
     });
     lines.push({ points, pieces: points.slice(1).map(() => piece), kind, ramp, nodes: ends });
+  }
+  // Across a tile that has not loaded.
+  const loose = nodes.flatMap(({ lines: at, open, point }, n) => {
+    if (!open || at.size !== 1) return [];
+    const { points, pieces: of, kind, ramp, nodes: ends } = lines[[...at][0]]!;
+    const end = ends[1] === n;
+    return [{ n, point, piece: of[end ? of.length - 1 : 0], kind, ramp, heading: headingOf(points, end) }];
+  });
+  const pairs = loose.flatMap((a, i) =>
+    loose.slice(i + 1).flatMap((b) => {
+      const d = distance(a.point, b.point);
+      if (a.kind !== b.kind || a.ramp !== b.ramp || d > GAP_M || d < SNAP_M) return [];
+      const across = Math.atan2(b.point[1] - a.point[1], b.point[0] - a.point[0]);
+      const [leaving, arriving] = [turnOf(a.heading, across), turnOf(across, b.heading + Math.PI)];
+      const off = Math.abs(leaving - arriving);
+      return Math.max(Math.abs(leaving), Math.abs(arriving)) < GAP_TURN && off < GAP_OFF ? [{ a, b, off }] : [];
+    }),
+  );
+  for (const { a, b } of pairs.sort((p, q) => p.off - q.off)) {
+    if (!nodes[a.n].open || !nodes[b.n].open) continue;
+    for (const { n } of [a, b]) {
+      nodes[n].open = false;
+      nodes[n].lines.add(lines.length);
+    }
+    const points = arc(a.point, a.heading, b.point, b.heading + Math.PI);
+    lines.push({ points, pieces: points.slice(1).map(() => a.piece), kind: a.kind, ramp: a.ramp, nodes: [a.n, b.n] });
   }
   nodes.forEach((node, n) => {
     if (node.lines.size !== 2) return;
