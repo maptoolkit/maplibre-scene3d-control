@@ -1,5 +1,15 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.20.0
+
+### Minor Changes
+
+- 3050a4a: Names, shields and arrows of tunnels, of bridges from afar and of lifts sit on their lines instead of on the terrain above or below. On a globe with terrain, all names along lines are where they belong between zoom 11 and 12 as well.
+
+### Patch Changes
+
+- 1759c4e: Names and shields also go down with short tunnels and up with short bridges from afar where that is more than a few pixels, and they cost much less while the map moves.
+
 ## 0.19.0
 
 ### Minor Changes
