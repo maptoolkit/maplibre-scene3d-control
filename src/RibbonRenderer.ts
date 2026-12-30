@@ -1,5 +1,5 @@
 import { PROJECT, type Globe } from "./globe";
-import { boxesOf, inView } from "./inView";
+import { BOX_FLOATS, boxesOf, inView } from "./inView";
 import type { Steps } from "./mesh";
 import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
 
@@ -9,10 +9,11 @@ const GLOBE_DEPTH = 0.04;
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
 in vec4 a_line; // to the side (2), along, side
-in vec4 a_look; // row of the table, reach on a deck (0: none, below 0: turned to the viewer, -1 and as much less as its depth is nearer (m)), rise per metre of these, else how much farther (m) the depth is, 1 on a deck as wide as the lines
+in vec4 a_look; // row of the table, reach on a deck (0: none, below 0: turned to the viewer, -1 and as much less as its depth is nearer (m)), rise per metre of these, else how much farther (m) the depth is, 1 on a deck as wide as the lines or below 0: as deep (m) under the ground
 uniform mat4 u_matrix;
 uniform float u_exaggeration;
 uniform vec3 u_through; // how much nearer the depth is, what turns that into depth, and how long a metre is
+uniform vec2 u_heights; // of the camera and of the middle of the map (m)
 uniform highp sampler2D u_table;
 ${PROJECT}
 flat out vec4 v_color;
@@ -22,6 +23,16 @@ flat out vec4 v_more;
 flat out float v_reach;
 out vec2 v_at; // along, across
 out float v_horizon; // below 0 behind it
+out float v_wider; // see widerAt, as a power of two
+/**
+ * Deep under the ground a line is much farther away than the ground that is seen in the same place, and would get thinner
+ * and thinner the closer one gets to that. It is as much wider as it takes to look like a line up there. That ground is
+ * taken to go straight from the height in the middle of the map, below the camera, to the one above the line, but no higher
+ * than the former: then it is 1 / (1 + depth / height of the camera) of the way to the line. At the mouth nothing changes.
+ */
+float widerAt(float height, float deep) {
+  return 1.0 + max(min(deep, u_heights.y - height), 0.0) / max(u_heights.x - u_heights.y, 1.0);
+}
 void main() {
   int row = int(a_look.x + 0.5);
   v_color = texelFetch(u_table, ivec2(0, row), 0);
@@ -32,8 +43,10 @@ void main() {
   bool hidden = v_color.a == 0.0 || ((v_reach > 0.0 || a_look.w > 0.5) && v_more.z > 0.5);
   float across = v_shape.x * 1.15 + 0.1; // some room for the smooth edge
   v_at = vec2(a_line.z, across * a_line.w);
-  vec2 side = a_line.xy * (v_at.y - v_shape.w);
   vec4 at = vec4(a_position.xy, a_position.z * u_exaggeration + a_position.w, 1.0);
+  float wider = a_look.w < 0.0 ? widerAt(at.z, -a_look.w * u_exaggeration) : 1.0;
+  v_wider = log2(wider);
+  vec2 side = a_line.xy * (v_at.y - v_shape.w) * wider;
   v_horizon = 1.0;
   if (hidden) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   else if (v_reach < 0.0) {
@@ -61,6 +74,7 @@ flat in vec4 v_more;
 flat in float v_reach;
 in vec2 v_at;
 in float v_horizon;
+in float v_wider;
 uniform float u_opacity;
 out vec4 color;
 // How far a point along the line is from the next dash; negative inside one.
@@ -68,6 +82,9 @@ float toDash(float from, float dash, float at) { return max(from - at, at - from
 void main() {
   float across = abs(v_at.y);
   vec2 pixel = max(fwidth(v_at), vec2(1e-4)); // before any branch
+  // The dashes grow in steps: they start at the end of the line, and would run along it with every change.
+  float longer = exp2(floor(v_wider + 0.5));
+  pixel.x /= longer;
   if (v_horizon < 0.0) discard;
   if (v_reach > 0.0 && abs(v_at.y - v_shape.w) > v_reach) discard;
   float blur = v_shape.z + pixel.y;
@@ -75,7 +92,7 @@ void main() {
   if (v_shape.y > 0.0) alpha *= clamp((across - v_shape.y + pixel.y * 0.5) / blur, 0.0, 1.0);
   float period = v_more.x;
   if (period > 0.0) {
-    float at = mod(v_at.x, period);
+    float at = mod(v_at.x / longer, period);
     float second = v_dashes.x + v_dashes.y;
     float d = min(toDash(0.0, v_dashes.x, at), toDash(period, v_dashes.x, at));
     if (v_dashes.z > 0.0) d = min(d, toDash(second, v_dashes.z, at));
@@ -104,6 +121,8 @@ export interface RibbonDraw {
   buried: boolean;
   /** What is no farther than this (m) in front of a line does not hide it. */
   through?: number;
+  /** How high (m) the ground is in the middle of the map, as it is drawn: for what lies deep below. */
+  centre?: number;
 }
 
 /** For `u_through`: the depth of a point at distance w is a + b / w; the distances are in pixels. */
@@ -111,6 +130,16 @@ function throughOf(m: Float32Array, metres: number): [number, number, number] {
   const size = Math.hypot(m[3], m[7], m[11]);
   const a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / (size * size);
   return [metres * size, m[14] - a * m[15], size];
+}
+
+/** How high (m) the camera is: where the matrix puts a point into the middle of the screen, and into the camera. */
+export function cameraHeight(m: ArrayLike<number>): number {
+  // The place that three rows of the matrix turn into 0, by Cramer's rule.
+  const column = (c: number) => [m[c * 4], m[c * 4 + 1], m[c * 4 + 3]];
+  const [x, y, h, one] = [0, 1, 2, 3].map(column);
+  const volume = (a: number[], b: number[], c: number[]) =>
+    a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1]) + c[0] * (a[1] * b[2] - a[2] * b[1]);
+  return -volume(x, y, one) / volume(x, y, h);
 }
 
 /** The two triangles of a stretch of a ribbon. */
@@ -137,6 +166,8 @@ export class RibbonRenderer {
   private shown = "";
   private boxes?: Float32Array;
   private reach = 0;
+  /** The lowest point (m), without the exaggeration. */
+  private lowest = Infinity;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -180,12 +211,14 @@ export class RibbonRenderer {
     this.boxes = boxes;
     this.count = vertices.length / RIBBON_FLOATS;
     this.shown = "";
+    this.lowest = Infinity;
+    if (boxes) for (let b = 0; b < boxes.length; b += BOX_FLOATS) this.lowest = Math.min(this.lowest, boxes[b + 4]);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  draw({ matrix, globe, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0 }: RibbonDraw) {
+  draw({ matrix, globe, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0, centre = 0 }: RibbonDraw) {
     const { gl, program, lines } = this;
     if (!lines || !this.count || !(opacity > 0)) return;
     gl.activeTexture(gl.TEXTURE0);
@@ -206,8 +239,10 @@ export class RibbonRenderer {
       ])
         gl.texParameteri(gl.TEXTURE_2D, name, value);
     }
+    const camera = buried ? cameraHeight(matrix) : 0;
+    const widest = !buried ? 1 : Math.max(1, (camera - this.lowest * exaggeration) / Math.max(camera - centre, 1));
     // The planes of the view are those of the flat map.
-    const ranges = this.boxes && !globe ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach) : [0, this.count / CORNERS];
+    const ranges = this.boxes && !globe ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach * widest) : [0, this.count / CORNERS];
     if (!ranges.length) return;
     gl.useProgram(program);
     const uniform = (name: string) => gl.getUniformLocation(program, name);
@@ -221,6 +256,7 @@ export class RibbonRenderer {
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform1f(uniform("u_opacity"), opacity);
     gl.uniform3f(uniform("u_through"), ...throughOf(matrix, through));
+    gl.uniform2f(uniform("u_heights"), camera, centre);
     gl.uniform1i(uniform("u_table"), 0);
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);

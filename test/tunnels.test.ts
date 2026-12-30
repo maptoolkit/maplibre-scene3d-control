@@ -49,6 +49,26 @@ describe("buildTunnels", () => {
     for (const s of tunnel.stations) expect(s.ground).toBe(mountain(s.x));
   });
 
+  it("goes on below a tile that has not loaded to where it comes into view again", () => {
+    // Twin tubes in a bend to the left, without the tile from 400 to 600.
+    const at = (radius: number, x: number): Point => [radius * Math.sin(x / 2000), 2000 - radius * Math.cos(x / 2000)];
+    const tube = (radius: number, from: number, to: number, open: [boolean, boolean]) =>
+      piece(
+        Array.from({ length: 11 }, (_, i) => at(radius, from + ((to - from) * i) / 10)),
+        { open },
+      );
+    const tubes = [2000, 1980].flatMap((radius) => [tube(radius, 0, 400, [false, true]), tube(radius, 600, 1000, [true, false])]);
+    const tunnels = buildTunnels(tubes, (x) => mountain(x));
+    expect(tunnels).toHaveLength(2);
+    for (const [i, radius] of [2000, 1980].entries()) {
+      expect(tunnels[i].open).toEqual([false, false]);
+      for (const { x, y } of tunnels[i].stations) expect(Math.abs(Math.hypot(x, 2000 - y) - radius)).toBeLessThan(1);
+    }
+    // Not to one that goes elsewhere.
+    const other = piece([[600, 300], [600, 900]], { open: [true, false] }); // prettier-ignore
+    expect(buildTunnels([tubes[0], other], (x) => mountain(x)).map(({ open }) => open)).toContainEqual([false, true]);
+  });
+
   it("lies just below 0 while no heights have loaded, where MapLibre draws the terrain", () => {
     const [tunnel] = buildTunnels([piece([[0, 0], [1000, 0]])], () => undefined, undefined, ROADS); // prettier-ignore
     for (const { base } of tunnel.stations) {

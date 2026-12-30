@@ -34,6 +34,7 @@ export interface LiftedPoint {
   at: number;
   base: number;
   offset: number;
+  ground: number;
 }
 
 export interface Placed {
@@ -418,10 +419,10 @@ export class OnDecks {
   private onDeck(stretch: Sample[]): LiftedPoint[] {
     const [from, to] = [stretch[0].at, stretch[stretch.length - 1].at];
     return stretch.map(({ p, at, spot }) => {
-      const { x, y, base, offset, aside, deck } = spot!;
+      const { x, y, base, offset, ground, aside, deck } = spot!;
       const most = Math.max(deck.half - EDGE_M, EDGE_M);
       const share = aside > most ? mix(1, most / aside, smooth(Math.min(1, Math.min(at - from, to - at) / EASE_M))) : 1;
-      return { x: mix(x, p[0], share), y: mix(y, p[1], share), at, base, offset };
+      return { x: mix(x, p[0], share), y: mix(y, p[1], share), at, base, offset, ground };
     });
   }
 

@@ -387,6 +387,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
         globalState: map.getGlobalState?.() ?? {},
         opacity: this.ribbonOpacity,
         buried: this.buried,
+        centre: map.getCenterElevation(),
       });
     // Under the ground before the rest, so that they do not shine through what stands in the open.
     if (this.buried) {

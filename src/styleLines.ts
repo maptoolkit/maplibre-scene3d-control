@@ -239,7 +239,7 @@ export class StyleLines {
   }
 }
 
-/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise or `farther`, 1 on a deck as wide as the lines. */
+/** Floats per vertex of a ribbon: x, y, base, offset | to the side (2), along, side (±1) | row, reach, rise or `farther`, 1 on a deck as wide as the lines or below 0 how deep it is. */
 export const RIBBON_FLOATS = 12;
 
 /** A line's course: `side` points to its left, as long as it takes for the line to keep its width in a bend. */
@@ -251,6 +251,8 @@ export interface RibbonPoint {
   /** Height that scales with the terrain's exaggeration, and on top of it one that does not. */
   base: number;
   offset: number;
+  /** Of what lies deep under the ground: how high that is there. A line is drawn as wide as it would be up on it. */
+  ground?: number;
 }
 export interface Ribbon {
   points: RibbonPoint[];
@@ -285,16 +287,22 @@ export function sidesOf(line: { x: number; y: number }[]): Point[] {
 
 /** A line may be this far (m) from the height of a station that is left out. */
 const LEVEL_M = 0.1;
-/** The stations that a line needs: where it bends, up or to the side, or looks different. */
-export function bendsOf<S extends { x: number; y: number; at: number; base: number }>(stations: S[], looks: Look[]): { stations: S[]; looks: Look[] } {
+/** ... and this far from that of the ground: from there comes only how wide it is. */
+const GROUND_M = 25;
+/** The stations that a line needs: where it bends, up or to the side, or looks different; if it `isDeep`, also where the ground above does. */
+export function bendsOf<S extends { x: number; y: number; at: number; base: number; ground: number }>(
+  stations: S[],
+  looks: Look[],
+  isDeep = false,
+): { stations: S[]; looks: Look[] } {
   const kept = [stations[0]];
   const of: Look[] = [];
   for (let i = 1; i < stations.length; i++) {
     const [a, b, c] = [kept[kept.length - 1], stations[i], stations[i + 1]];
     if (c && looks[i] === looks[i - 1]) {
       const t = (b.at - a.at) / (c.at - a.at || 1);
-      const off = (key: "x" | "y" | "base") => Math.abs(a[key] + (c[key] - a[key]) * t - b[key]);
-      if (off("x") < LEVEL_M && off("y") < LEVEL_M && off("base") < LEVEL_M) continue;
+      const off = (key: "x" | "y" | "base" | "ground") => Math.abs(a[key] + (c[key] - a[key]) * t - b[key]);
+      if (off("x") < LEVEL_M && off("y") < LEVEL_M && off("base") < LEVEL_M && (!isDeep || off("ground") < GROUND_M)) continue;
     }
     kept.push(b);
     of.push(looks[i - 1]);
@@ -370,7 +378,7 @@ export function* ribbonSteps(ribbons: Ribbon[], lines: StyleLines): Steps<Float3
         out[n++] = line;
         out[n++] = facing ? farther - 1 : reach;
         out[n++] = facing ? rises[r][j] : farther;
-        out[n++] = whole ? 1 : 0;
+        out[n++] = whole ? 1 : p.ground === undefined ? 0 : Math.min(0, p.base - p.ground);
       }
     }
   return out;

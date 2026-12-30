@@ -1,7 +1,7 @@
 import type { LineLayerSpecification } from "maplibre-gl";
 import { describe, expect, it } from "vitest";
 import type { Point } from "../src/bridges/types";
-import { buildRibbons, looksAlong, RIBBON_FLOATS, sidesOf, StyleLines, TEXELS, type Look } from "../src/styleLines";
+import { bendsOf, buildRibbons, looksAlong, RIBBON_FLOATS, sidesOf, StyleLines, TEXELS, type Look } from "../src/styleLines";
 
 const layer = (id: string, filter: unknown, paint: object, rest: object = {}) =>
   ({ id, type: "line", source: "mtk", "source-layer": "road", filter, paint, ...rest }) as LineLayerSpecification;
@@ -116,6 +116,19 @@ describe("ribbons", () => {
     const points = line.map((p, i) => ({ ...p, side: sidesOf(line)[i], at: i * 100, base: 5, offset: 0 }));
     const vertices = buildRibbons([{ points, looks: [look({ type: "motorway" }), undefined], farther: -40 }], new StyleLines(LAYERS));
     expect(vertices[10]).toBe(-40);
+  });
+
+  it("tell how deep under the ground they are, never how high above it", () => {
+    const points = line.map((p, i) => ({ ...p, side: sidesOf(line)[i], at: i * 100, base: 5, offset: 0, ground: i ? 805 : 0 }));
+    const vertices = buildRibbons([{ points, looks: [look({ type: "motorway" }), undefined] }], new StyleLines(LAYERS));
+    expect(new Set(Array.from({ length: 6 }, (_, i) => vertices[i * RIBBON_FLOATS + 11]))).toEqual(new Set([-800, 0]));
+  });
+
+  it("keep a station below a mountain only where they are deep under the ground", () => {
+    const stations = [0, 1, 2, 3, 4].map((i) => ({ x: i * 100, y: 0, at: i * 100, base: 5, ground: [5, 400, 800, 805, 810][i] }));
+    const looks = Array(4).fill(look({ type: "motorway" })) as Look[];
+    expect(bendsOf(stations, looks).stations.map(({ at }) => at)).toEqual([0, 400]);
+    expect(bendsOf(stations, looks, true).stations.map(({ at }) => at)).toEqual([0, 200, 400]);
   });
 
   it("look like the piece of the tiles they run on, and beyond it like the next stretch", () => {
