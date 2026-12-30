@@ -5,7 +5,7 @@ import { boxesOf, inView } from "./inView";
 import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
 import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
-import { ribbonBoxesOf, RibbonRenderer } from "./RibbonRenderer";
+import { ribbonBoxesOf, groundOf, RibbonRenderer } from "./RibbonRenderer";
 import type { NameCourse, Names, NameSort, NameTiles } from "./names";
 import type { LabelLine } from "./bridges/labels";
 import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
@@ -388,6 +388,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
         opacity: this.ribbonOpacity,
         buried: this.buried,
         centre: map.getCenterElevation(),
+        ground: groundOf(map),
       });
     // Under the ground before the rest, so that they do not shine through what stands in the open.
     if (this.buried) {

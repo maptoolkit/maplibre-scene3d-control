@@ -16,7 +16,7 @@ import type { Point } from "../bridges/types";
 import { viewAround } from "../globe";
 import { onceDrawn } from "../groundLines";
 import { linesOf } from "../MeshLayer";
-import { RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
+import { groundOf, RibbonRenderer, type RibbonDraw } from "../RibbonRenderer";
 import { buildRibbons, idInTile, sidesOf, StyleLines, type Ribbon } from "../styleLines";
 import { symbolsOn } from "./symbols";
 import { boxOf, OnDecks, type Box, type DeckCourse, type LiftedPoint, type Placed } from "./onDecks";
@@ -205,6 +205,7 @@ export class AppLines implements CustomLayerInterface {
       globalState: map.getGlobalState?.() ?? {},
       opacity: 1,
       centre: map.getCenterElevation(),
+      ground: groundOf(map),
       ...how,
     });
   }

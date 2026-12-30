@@ -1,3 +1,4 @@
+import type { Map as MaplibreMap } from "maplibre-gl";
 import { PROJECT, type Globe } from "./globe";
 import { BOX_FLOATS, boxesOf, inView } from "./inView";
 import type { Steps } from "./mesh";
@@ -5,6 +6,9 @@ import { RIBBON_FLOATS, TEXELS, type StyleLines } from "./styleLines";
 
 /** On a globe a float holds the depth of the terrain only to about 3 % of the distance: MapLibre works it out from the middle of the earth. */
 const GLOBE_DEPTH = 0.04;
+
+/** So much faster than the ground goes up from the middle of the map a line gets wider at the most, see `widerAt`. */
+const STEEPEST = "4.0";
 
 const VERTEX = `#version 300 es
 in vec4 a_position; // x, y, height that scales with the exaggeration, height that does not
@@ -15,6 +19,8 @@ uniform float u_exaggeration;
 uniform vec3 u_through; // how much nearer the depth is, what turns that into depth, and how long a metre is
 uniform vec2 u_heights; // of the camera and of the middle of the map (m)
 uniform highp sampler2D u_table;
+uniform highp sampler2D u_ground; // the depth of the terrain, as MapLibre packs it
+uniform float u_seen; // the depth of what is infinitely far away, 0 without that texture
 ${PROJECT}
 flat out vec4 v_color;
 flat out vec4 v_shape;
@@ -26,12 +32,20 @@ out float v_horizon; // below 0 behind it
 out float v_wider; // see widerAt, as a power of two
 /**
  * Deep under the ground a line is much farther away than the ground that is seen in the same place, and would get thinner
- * and thinner the closer one gets to that. It is as much wider as it takes to look like a line up there. That ground is
- * taken to go straight from the height in the middle of the map, below the camera, to the one above the line, but no higher
- * than the former: then it is 1 / (1 + depth / height of the camera) of the way to the line. At the mouth nothing changes.
+ * and thinner the closer one gets to that. It is as much wider as it takes to look like a line up there: MapLibre has drawn
+ * how far away that is. Toward the mouth it goes over into its own width, or a tunnel behind the next hill would look huge.
+ * Without that texture the ground is taken to go straight from the height in the middle of the map, below the camera, to
+ * the one above the line, but no higher than the former.
  */
-float widerAt(float height, float deep) {
-  return 1.0 + max(min(deep, u_heights.y - height), 0.0) / max(u_heights.x - u_heights.y, 1.0);
+float widerAt(vec4 at, float deep) {
+  float above = max(u_heights.x - u_heights.y, 1.0);
+  vec4 seen = u_matrix * at;
+  if (u_seen > 0.0 && seen.w > 0.0) {
+    vec4 ground = textureLod(u_ground, clamp(seen.xy / seen.w * 0.5 + 0.5, 0.0, 1.0), 0.0);
+    float toSky = u_seen - dot(ground, vec4(1.0 / 16777216.0, 1.0 / 65536.0, 1.0 / 256.0, 1.0));
+    if (toSky > 0.0) return clamp(seen.w * toSky / -u_through.y, 1.0, 1.0 + deep * ${STEEPEST} / above);
+  }
+  return 1.0 + max(min(deep, u_heights.y - at.z), 0.0) / above;
 }
 void main() {
   int row = int(a_look.x + 0.5);
@@ -44,7 +58,7 @@ void main() {
   float across = v_shape.x * 1.15 + 0.1; // some room for the smooth edge
   v_at = vec2(a_line.z, across * a_line.w);
   vec4 at = vec4(a_position.xy, a_position.z * u_exaggeration + a_position.w, 1.0);
-  float wider = a_look.w < 0.0 ? widerAt(at.z, -a_look.w * u_exaggeration) : 1.0;
+  float wider = a_look.w < 0.0 ? widerAt(at, -a_look.w * u_exaggeration) : 1.0;
   v_wider = log2(wider);
   vec2 side = a_line.xy * (v_at.y - v_shape.w) * wider;
   v_horizon = 1.0;
@@ -123,13 +137,20 @@ export interface RibbonDraw {
   through?: number;
   /** How high (m) the ground is in the middle of the map, as it is drawn: for what lies deep below. */
   centre?: number;
+  /** The texture in which MapLibre keeps how far away the terrain is. */
+  ground?: WebGLTexture;
+}
+
+/** The depth of the terrain in this frame: MapLibre draws it before all layers, for its symbols. */
+export function groundOf(map: MaplibreMap): WebGLTexture | undefined {
+  return (map.terrain as unknown as { _fboDepthTexture?: { texture?: WebGLTexture } } | undefined)?._fboDepthTexture?.texture;
 }
 
 /** For `u_through`: the depth of a point at distance w is a + b / w; the distances are in pixels. */
-function throughOf(m: Float32Array, metres: number): [number, number, number] {
+function throughOf(m: Float32Array, metres: number): [number, number, number, number] {
   const size = Math.hypot(m[3], m[7], m[11]);
   const a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / (size * size);
-  return [metres * size, m[14] - a * m[15], size];
+  return [metres * size, m[14] - a * m[15], size, a];
 }
 
 /** How high (m) the camera is: where the matrix puts a point into the middle of the screen, and into the camera. */
@@ -142,6 +163,8 @@ export function cameraHeight(m: ArrayLike<number>): number {
   return -volume(x, y, one) / volume(x, y, h);
 }
 
+/** The ground may be closer than in the middle of the map: so much wider than there a line may be (to find what is in view). */
+const WIDEST = 2;
 /** The two triangles of a stretch of a ribbon. */
 const CORNERS = 6;
 export const ribbonBoxesOf = (vertices: Float32Array): Steps<Float32Array> =>
@@ -218,7 +241,7 @@ export class RibbonRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  draw({ matrix, globe, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0, centre = 0 }: RibbonDraw) {
+  draw({ matrix, globe, exaggeration, zoom, latitude, globalState, opacity, buried, through = 0, centre = 0, ground }: RibbonDraw) {
     const { gl, program, lines } = this;
     if (!lines || !this.count || !(opacity > 0)) return;
     gl.activeTexture(gl.TEXTURE0);
@@ -240,7 +263,7 @@ export class RibbonRenderer {
         gl.texParameteri(gl.TEXTURE_2D, name, value);
     }
     const camera = buried ? cameraHeight(matrix) : 0;
-    const widest = !buried ? 1 : Math.max(1, (camera - this.lowest * exaggeration) / Math.max(camera - centre, 1));
+    const widest = !buried ? 1 : Math.max(1, (WIDEST * (camera - this.lowest * exaggeration)) / Math.max(camera - centre, 1));
     // The planes of the view are those of the flat map.
     const ranges = this.boxes && !globe ? inView(this.boxes, this.count / CORNERS, matrix, exaggeration, this.reach * widest) : [0, this.count / CORNERS];
     if (!ranges.length) return;
@@ -255,9 +278,19 @@ export class RibbonRenderer {
     }
     gl.uniform1f(uniform("u_exaggeration"), exaggeration);
     gl.uniform1f(uniform("u_opacity"), opacity);
-    gl.uniform3f(uniform("u_through"), ...throughOf(matrix, through));
+    const [nearer, toDepth, metre, farthest] = throughOf(matrix, through);
+    gl.uniform3f(uniform("u_through"), nearer, toDepth, metre);
     gl.uniform2f(uniform("u_heights"), camera, centre);
     gl.uniform1i(uniform("u_table"), 0);
+    gl.uniform1i(uniform("u_ground"), 1);
+    // On a globe that depth is another one, and the view from so far up that the other way will do.
+    const isSeen = buried && !!ground && !globe;
+    gl.uniform1f(uniform("u_seen"), isSeen ? farthest : 0);
+    if (isSeen) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, ground);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
