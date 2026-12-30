@@ -122,6 +122,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
         type: typeOf(kind),
         zoom: Math.min(...looks.map(({ tileZoom }) => tileZoom)),
         points: stations.map(({ x, y, base }) => ({ x, y, height: base * exaggeration })),
+        apart: Math.max(...stations.map(({ base, ground }) => Math.abs(base - ground))) * exaggeration,
       })),
       roads: pieces.flatMap((piece) =>
         isFar(piece) ? [] : [{ points: piece.points, properties: piece.properties, sourceLayer: this.options.sourceLayer, name: false, symbols: true }],

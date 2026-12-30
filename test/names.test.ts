@@ -5,7 +5,7 @@ import type { GroundCut } from "../src/groundLines";
 import { LABEL_HEIGHT, LABEL_KIND, type DeckLabels } from "../src/bridges/labels";
 import type { Scope, TileFeature } from "../src/MeshLayer";
 import { finish } from "../src/mesh";
-import { NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, Names, type NameCourse, type NameTiles } from "../src/names";
+import { NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, Names, sparse, type NameCourse, type NameTiles } from "../src/names";
 
 const PER_DEGREE = 111_195;
 /** A map at 0/0, where mercator and degrees are as good as the same: local metres, x to the east and y to the south. */
@@ -101,8 +101,10 @@ describe("Names", () => {
           expect(x).toBeLessThan(2001);
           expect(height).toBeCloseTo(100 + x / 10, 0);
         }
-        const middle = (geometry.coordinates as number[][])[(geometry.coordinates.length - 1) / 2];
-        expect(properties[LABEL_HEIGHT]).toBe(middle[2]);
+        // A straight one: its ends say it all.
+        const [first, last] = geometry.coordinates as number[][];
+        expect(geometry.coordinates).toHaveLength(2);
+        expect(properties[LABEL_HEIGHT]).toBeCloseTo((first[2] + last[2]) / 2, 0);
       }
     }
   });
@@ -141,10 +143,22 @@ describe("Names", () => {
     expect(at(14)).toBe(0);
   });
 
-  it("stay on the ground over a short passage, over ground that is not known yet, and without an id to hide them by", () => {
-    const short = { ...tunnel, points: [tunnel.points[0], { x: 60, y: 0, height: 100 }] };
-    expect(run([road(1, 0)], [short]).labels()).toEqual([]);
-    expect(run([road(1, 0)], [short], "lifts").labels()).not.toEqual([]);
+  it("go by how far a short tunnel is from the ground: at once, from zoom 15 on or not at all", () => {
+    const short = (apart: number): NameCourse => ({ ...tunnel, apart, points: [tunnel.points[0], { x: 60, y: 0, height: 100 }] });
+    const zooms = (cut?: GroundCut) => cut?.features.map(({ properties: p, geometry }) => [p[NAME_FROM], p[NAME_TO], geometry.coordinates.length]);
+    expect(zooms(run([road(1, 0)], [short(30)]).cut())).toEqual([[undefined, undefined, 2]]);
+    const { cut, labels } = run([road(1, 0)], [short(8)]);
+    expect(zooms(cut())).toEqual([
+      [undefined, 15, 1],
+      [15, undefined, 2],
+    ]);
+    expect(labels().length).toBeGreaterThan(0);
+    for (const { properties } of labels()) expect(properties[NAME_FROM]).toBeGreaterThanOrEqual(15);
+    expect(run([road(1, 0)], [short(1)]).labels()).toEqual([]);
+    expect(run([road(1, 0)], [{ ...short(8), zoom: 12 }]).labels()).toEqual([]);
+  });
+
+  it("stay on the ground over ground that is not known yet, and without an id to hide them by", () => {
     const unknown = { ...tunnel, points: tunnel.points.map((p) => ({ ...p, height: -1e4 })) };
     expect(run([road(1, 0)], [unknown]).labels()).toEqual([]);
     expect(run([{ ...road(1, 0), id: undefined }], [tunnel]).labels()).toEqual([]);
@@ -164,5 +178,22 @@ describe("Names", () => {
         [3000, 0],
       ],
     ]);
+  });
+
+  it("have lines with no more points than it takes, also up and down", () => {
+    const wave = Array.from({ length: 101 }, (_, i) => ({ x: i * 5, y: i < 50 ? 0 : (i - 50) * 5, height: 100 + 5 * Math.sin(i / 10) }));
+    const few = sparse(wave);
+    expect(few.length).toBeLessThan(40);
+    expect([few[0], few[few.length - 1]]).toEqual([wave[0], wave[100]]);
+    for (const p of wave) {
+      const n = Math.max(
+        1,
+        few.findIndex((q) => q.x >= p.x),
+      );
+      const [a, b] = [few[n - 1], few[n]];
+      const t = (p.x - a.x) / (b.x - a.x);
+      expect(Math.abs(a.y + (b.y - a.y) * t - p.y)).toBeLessThan(0.3);
+      expect(Math.abs(a.height + (b.height - a.height) * t - p.height)).toBeLessThan(0.3);
+    }
   });
 });

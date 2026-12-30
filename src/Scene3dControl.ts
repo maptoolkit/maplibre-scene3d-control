@@ -26,7 +26,7 @@ import { DEFAULT_LIFTS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart 
 import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX, type DeckLabels } from "./bridges/labels";
 import { GroundLines, type GroundCut } from "./groundLines";
 import { canLiftSymbols, LineLabels } from "./lineLabels";
-import { Names } from "./names";
+import { Names, NAME_ZOOMS } from "./names";
 import { keepTextures } from "./groundTextures";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
@@ -990,7 +990,9 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     const both = [names, { source, sourceLayer }];
     const prefix = this.options.idPrefix;
     this.names = new Names(labelLayer, this.onNames);
-    this.groundNames = new GroundLines(map, prefix, source, labelLayer, () => this.symbolLayersOf(names), this.layersOf(names), "ground_names");
+    const zoomed = () =>
+      this.symbolLayersOf(names).map((layer) => ({ ...layer, filter: ["all", ...(layer.filter ? [layer.filter] : []), NAME_ZOOMS] as FilterSpecification }));
+    this.groundNames = new GroundLines(map, prefix, source, labelLayer, zoomed, this.layersOf(names), "ground_names");
     const layersOf = both.map((of) => this.layersOf(of));
     this.lineLabels = new LineLabels(
       map,
