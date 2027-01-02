@@ -656,15 +656,38 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.due = now + pause;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.work || this.asking) {
-        this.stale = true;
-        return;
-      }
-      if (this.ask()) return;
-      this.took = 0;
-      this.advance((this.work = this.allSteps()));
+      this.start();
     }, pause);
   };
+
+  private start() {
+    if (this.work || this.asking) {
+      this.stale = true;
+      return;
+    }
+    if (this.ask()) return;
+    this.took = 0;
+    this.advance((this.work = this.allSteps()));
+  }
+
+  /** Looks at the map now instead of after a pause: for those who wait for {@link isIdle}. */
+  update() {
+    if (!this.map) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.start();
+  }
+
+  /** Whether a build is neither due nor under way. */
+  get isIdle(): boolean {
+    return this.timer === undefined && !this.work && !this.asking && !this.stale;
+  }
+  /** Whether one waits for the pause to end. */
+  get isDue(): boolean {
+    return this.timer !== undefined && !this.work && !this.asking;
+  }
+  /** How many builds have come onto the map. */
+  builds = 0;
 
   /** Some steps of a rebuild, and the rest later. */
   private advance(work: Steps<void>) {
@@ -790,6 +813,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.putFirst(first, lines);
     this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
+    this.builds++;
     this.drawn?.();
     this.quads = mesh.byteLength / PACKED_BYTES / 4;
     this.boxes = boxes;

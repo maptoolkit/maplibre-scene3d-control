@@ -52,7 +52,7 @@ class Feature {
 }
 
 /** What a tile holds, and the features asked for so far: the tiles stay the same from one build to the next. */
-class TileData {
+export class TileData {
   private layers?: Record<string, VectorTileLayer>;
   private readonly all = new Map<string, Feature[]>();
   private readonly found = new Map<string, Feature[]>();

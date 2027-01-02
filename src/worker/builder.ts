@@ -5,6 +5,7 @@ import { LiftLayer } from "../lifts/LiftLayer";
 import type { MeshLayer, Piece } from "../MeshLayer";
 import { Takeover } from "../RoadLayer";
 import { StyleLines } from "../styleLines";
+import type { FarWant } from "../tunnels/far";
 import { TunnelLayer } from "../tunnels/TunnelLayer";
 import { finish, type Steps } from "../mesh";
 import { Mirror } from "./mirror";
@@ -65,6 +66,7 @@ export class Builder {
     if (message.type === "view") this.mirror.take(message);
     else if (message.type === "add") this.add(message);
     else if (message.type === "remove") this.layers.delete(message.id);
+    else if (message.type === "far") this.give(message);
     else if (message.type === "clear") {
       this.run = message.run;
       this.waiting = [];
@@ -140,6 +142,11 @@ export class Builder {
     this.post({ type: "first", id: message.id, first, lines: lines?.id, rows: this.newRows(lines) }, buffersOf(first?.ribbons, first?.ribbonBoxes));
   }
 
+  private give({ id, gift }: Extract<ToWorker, { type: "far" }>) {
+    const layer = this.layers.get(id)?.layer as unknown as TunnelLayer | undefined;
+    if (layer?.far?.give(gift)) this.post({ type: "far", id, wants: [] });
+  }
+
   private namesOf(labelLayer: string) {
     let names = this.names.get(labelLayer);
     if (!names) this.names.set(labelLayer, (names = new Names(labelLayer, (names) => this.post({ type: "names", ...names }))));
@@ -155,6 +162,7 @@ export class Builder {
       takeover: takeover ? this.takeover : undefined,
       onLabels: labels ? (labels: Extract<FromWorker, { type: "labels" }>["labels"]) => this.post({ type: "labels", labels }) : undefined,
       names: names === undefined ? undefined : this.namesOf(names),
+      loadFar: kind === "tunnels" ? (wants: FarWant[]) => this.post({ type: "far", id, wants }) : undefined,
       landmarks: landmarks && { source: landmarks, shown: () => !!known.asked?.shown, decks: () => known.asked?.decks },
     } as never;
     known.layer = (kind === "bridges"
@@ -174,7 +182,7 @@ export class Builder {
     try {
       const known = this.layers.get(id);
       const { map } = this.mirror;
-      if (!known || !map) return;
+      if (!known || !map) return this.post({ type: "rested", id });
       known.asked = message;
       this.lines = this.linesFor(message);
       const work = known.layer.buildFor(map);
@@ -202,8 +210,12 @@ export class Builder {
       yield* rest;
       // The roads on landmarks have been first lines of the bridges until now.
       if (built && known.layer instanceof LandmarkLayer) for (const { first } of this.layers.values()) if (first) this.answerFirst(first);
+      this.post({ type: "rested", id });
     } catch (error) {
-      if (isDone) return console.error(error);
+      if (isDone) {
+        this.post({ type: "rested", id });
+        return console.error(error);
+      }
       this.post({ type: "done", id, took: 0, rows: [], error: String((error as Error)?.stack ?? error) });
     }
   }

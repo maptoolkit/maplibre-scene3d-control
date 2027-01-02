@@ -7,6 +7,9 @@ import type { TunnelNode, TunnelPiece } from "./types";
 export const EXTENT = 4096;
 /** Two tiles round and simplify a line that they share, each on its own: at their edge its ends differ by up to this (units of the tile). */
 export const EDGE_UNITS = 3;
+/** A line that runs nearly along the edge crosses it up to this many times farther on, and is still the same one if the rest lies beside it. */
+const SHALLOW = 8;
+const STRAIGHT = -0.9;
 /**
  * Below this zoom the tiles mark a way as a tunnel only if it is at least 4 px long (of 256 in a tile), while OSM splits
  * tunnels into several ways. So much (units) of one may be missing between two marked ones.
@@ -53,10 +56,22 @@ function firstFrom(ends: End[], x: number): number {
   }
   return from;
 }
-const directionOf = (a: Point, b: Point): Point => {
+export const directionOf = (a: Point, b: Point): Point => {
   const d = distance(a, b) || 1;
   return [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
 };
+/** How far apart (m) ends at the edge of two tiles may be and still be one place, `unit` m being what the coarser tile can tell. */
+export const reachOf = (unit: number) => unit * EDGE_UNITS * SHALLOW;
+/** Whether two ends at the edge of two tiles are one place; `dir` points out of the tunnel. */
+export function meetAtEdge(a: { point: Point; dir: Point }, b: { point: Point; dir: Point }, unit: number): boolean {
+  const near = unit * EDGE_UNITS;
+  const against = dot(a.dir, b.dir);
+  const d = distance(a.point, b.point);
+  if (d <= near) return against < AGAINST;
+  if (d > reachOf(unit) || against > STRAIGHT) return false;
+  const along = dot(a.dir, [b.point[0] - a.point[0], b.point[1] - a.point[1]]);
+  return d * d - along * along <= near * near;
+}
 const touches = (p: Point, [x0, y0, x1, y1]: number[], by: number) => p[0] >= x0 - by && p[0] <= x1 + by && p[1] >= y0 - by && p[1] <= y1 + by;
 
 /**
@@ -100,13 +115,12 @@ export function* joinCoarse(pieces: TunnelPiece[], isCoarse: (piece: TunnelPiece
   // At the edges of the tiles each end has one other, the nearest.
   const pairs: { a: End; b: End; d: number }[] = [];
   const cuts = ends.filter(({ cut }) => cut).sort((a, b) => a.point[0] - b.point[0]);
-  const widest = Math.max(0, ...cuts.map(({ unit }) => unit)) * EDGE_UNITS;
+  const widest = reachOf(Math.max(0, ...cuts.map(({ unit }) => unit)));
   cuts.forEach((a, i) => {
     for (let j = i + 1; j < cuts.length && cuts[j].point[0] - a.point[0] <= widest; j++) {
       const b = cuts[j];
-      const d = distance(a.point, b.point);
-      const isOne = d <= Math.max(a.unit, b.unit) * EDGE_UNITS && a.piece !== b.piece && dot(a.dir, b.dir) < AGAINST;
-      if (isOne && out[a.piece].kind === out[b.piece].kind) pairs.push({ a, b, d });
+      if (a.piece !== b.piece && out[a.piece].kind === out[b.piece].kind && meetAtEdge(a, b, Math.max(a.unit, b.unit)))
+        pairs.push({ a, b, d: distance(a.point, b.point) });
     }
   });
   for (const { a, b } of pairs.sort((p, q) => p.d - q.d)) if (!nodeOf.has(a) && !nodeOf.has(b)) share(a, b);

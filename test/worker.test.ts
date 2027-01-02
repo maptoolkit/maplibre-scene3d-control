@@ -1,57 +1,18 @@
-import { PbfWriter } from "pbf";
 import type { Map as MaplibreMap } from "maplibre-gl";
 import { describe, expect, it, vi } from "vitest";
 import { finish, GROW_UNIT, MeshBuilder, pack, PACKED_BYTES, QUAD, VERTEX_FLOATS } from "../src/mesh";
 import type { RemoteDone } from "../src/MeshLayer";
 import { RIBBON_FLOATS, StyleLines } from "../src/styleLines";
 import { Builder } from "../src/worker/builder";
-import { plain, RemoteBuilds, type Port } from "../src/worker/client";
+import { plain, RemoteBuilds, type Port, type RemoteLayer } from "../src/worker/client";
 import { Mirror } from "../src/worker/mirror";
 import type { First, FromWorker, ToWorker } from "../src/worker/protocol";
 import { ViewReader } from "../src/worker/view";
+import { EXTENT, tileOf } from "./tile";
 
 const Z = 14;
 const SIZE = 1 / 2 ** Z;
 const [X, Y] = [8936, 5680];
-const EXTENT = 4096;
-
-/** A vector tile with lines in the layer "road", every property a string or a number. */
-function tileOf(lines: { properties: Record<string, string | number>; points: [number, number][] }[]) {
-  const keys: string[] = [];
-  const values: (string | number)[] = [];
-  const at = <T>(list: T[], v: T) => (list.includes(v) ? list.indexOf(v) : list.push(v) - 1);
-  const zigzag = (v: number) => (v << 1) ^ (v >> 31);
-  const pbf = new PbfWriter();
-  pbf.writeMessage(
-    3,
-    (_: null, layer: PbfWriter) => {
-      layer.writeVarintField(15, 2);
-      layer.writeStringField(1, "road");
-      lines.forEach(({ properties, points }, i) =>
-        layer.writeMessage(
-          2,
-          (_: null, feature: PbfWriter) => {
-            feature.writeVarintField(1, i + 1);
-            feature.writePackedVarint(
-              2,
-              Object.entries(properties).flatMap(([k, v]) => [at(keys, k), at(values, v)]),
-            );
-            feature.writeVarintField(3, 2);
-            const delta = points.map(([x, y], k) => [x - (points[k - 1]?.[0] ?? 0), y - (points[k - 1]?.[1] ?? 0)].map(zigzag));
-            feature.writePackedVarint(4, [9, ...delta[0], ((points.length - 1) << 3) | 2, ...delta.slice(1).flat()]);
-          },
-          null,
-        ),
-      );
-      for (const key of keys) layer.writeStringField(3, key);
-      for (const value of values)
-        layer.writeMessage(4, (_: null, v: PbfWriter) => (typeof value === "string" ? v.writeStringField(1, value) : v.writeVarintField(5, value)), null);
-      layer.writeVarintField(5, EXTENT);
-    },
-    null,
-  );
-  return pbf.finish();
-}
 
 /** A tile of heights: 100 m, with a valley 20 m deep across the middle. */
 function dem() {
@@ -180,6 +141,57 @@ describe("the worker's builds", () => {
     expect(done.lines!.table(15, 47, {}).length).toBeGreaterThan(0);
     expect(done.made).toMatchObject({ courses: [{ track: false }, { track: false }] });
     expect(events.onGround).toHaveBeenCalled();
+  });
+
+  it("are at rest once the names and symbols are there as well, and the tiles beyond the view", () => {
+    const held: (() => void)[] = [];
+    const { ask, remote, port } = setup((f) => void held.push(f));
+    expect(remote.isIdle).toBe(true);
+    const { answer } = ask();
+    while (!answer.mock.calls.length) held.shift()!();
+    expect(remote.isIdle).toBe(false);
+    for (const f of held.splice(0)) f();
+    expect(remote.isIdle).toBe(true);
+    const loadFar = vi.fn<NonNullable<RemoteLayer["loadFar"]>>();
+    const onFar = vi.fn<() => void>();
+    remote.add("t", { message: { kind: "tunnels", options: plain(options), takeover: false, labels: false }, loadFar, onFar });
+    const wants = [{ what: "lines" as const, source: "mtk", z: 12, x: 1, y: 2 }];
+    const say = (message: object) => port.onmessage!.call(port as never, { data: { run: 0, id: "t", ...message } } as MessageEvent);
+    say({ type: "far", wants });
+    expect(loadFar).toHaveBeenCalledWith(wants, expect.any(Function));
+    expect(remote.isIdle).toBe(false);
+    say({ type: "far", wants: [] });
+    expect(onFar).toHaveBeenCalledTimes(1);
+    expect(remote.isIdle).toBe(true);
+  });
+
+  it("are at rest without the build of a layer that went before its turn", () => {
+    const steps: (() => void)[] = [];
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 10));
+    const { ask, remote } = setup(undefined, (go) => void steps.push(go));
+    ask();
+    ask();
+    remote.remove("b");
+    expect(remote.isIdle).toBe(false);
+    while (steps.length) steps.shift()!();
+    vi.restoreAllMocks();
+    expect(remote.isIdle).toBe(true);
+  });
+
+  it("are not at rest while first lines are on their way", () => {
+    const held: (() => void)[] = [];
+    const { remote, fire } = setup((f) => void held.push(f));
+    remote.follow(
+      "b",
+      "mtk",
+      () => ({ lines, sources: ["mtk"], courses: true }),
+      () => {},
+    );
+    fire("render");
+    expect(remote.isIdle).toBe(false);
+    for (const f of held.splice(0)) f();
+    expect(remote.isIdle).toBe(true);
   });
 
   it("send a tile only once, and of its heights only the border when that changes", () => {

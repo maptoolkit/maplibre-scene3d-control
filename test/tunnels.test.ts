@@ -69,6 +69,32 @@ describe("buildTunnels", () => {
     expect(buildTunnels([tubes[0], other], (x) => mountain(x)).map(({ open }) => open)).toContainEqual([false, true]);
   });
 
+  it("joins a crossover to both tubes, also where one of them goes on out of view beside it", () => {
+    const rail = { kind: "railway" as const };
+    const tubes = [
+      piece([[0, 0], [600, 0]], { ...rail, open: [false, true] }), // prettier-ignore
+      piece([[0, 20], [600, 20]], { ...rail, open: [false, true] }), // prettier-ignore
+      piece([[400, 0], [500, 20]], { ...rail }), // prettier-ignore
+    ];
+    for (const { stations } of buildTunnels(tubes, mountain)) for (const s of stations) expect(s.base).toBeLessThan(521);
+    // The crossover ends at the edge as well, right at the other tube.
+    const atEdge = [...tubes.slice(0, 2), piece([[400, 0], [600, 19]], { ...rail, open: [false, true] })]; // prettier-ignore
+    const tunnels = buildTunnels(atEdge, mountain);
+    for (const { stations } of tunnels) for (const s of stations) expect(s.base).toBeLessThan(521);
+    for (const y of [0, 20]) expect(tunnels.some(({ stations, open }) => stations.some((s, i) => s.x === 600 && s.y === y && open[i ? 1 : 0]))).toBe(true);
+  });
+
+  it("goes on where tiles of two zooms meet, also if it runs nearly along their edge", () => {
+    const [fine, coarse] = [{ tileZoom: 15 }, { tileZoom: 14 }];
+    const tubes = [0, 4].flatMap((y) => [
+      piece([[0, y], [400, y + 12]], { ...fine, cut: [false, true] }), // prettier-ignore
+      piece([[409, y + 12], [1000, y + 30]], { ...coarse, cut: [true, false] }), // prettier-ignore
+    ]);
+    const tunnels = buildTunnels(tubes, mountain);
+    expect(tunnels).toHaveLength(2);
+    for (const { stations } of tunnels) for (const s of stations) expect(s.base).toBeLessThan(521);
+  });
+
   it("lies just below 0 while no heights have loaded, where MapLibre draws the terrain", () => {
     const [tunnel] = buildTunnels([piece([[0, 0], [1000, 0]])], () => undefined, undefined, ROADS); // prettier-ignore
     for (const { base } of tunnel.stations) {

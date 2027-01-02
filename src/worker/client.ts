@@ -3,6 +3,7 @@ import type { DeckLabels } from "../bridges/labels";
 import type { GroundCut } from "../groundLines";
 import type { Remote, RemoteDone, RemoteWish } from "../MeshLayer";
 import { StyleLines } from "../styleLines";
+import type { FarGift, FarWant } from "../tunnels/far";
 import type { AddMessage, DoneMessage, First, FromWorker, ToWorker } from "./protocol";
 import { ViewReader } from "./view";
 
@@ -14,6 +15,10 @@ export interface RemoteLayer {
   message: Omit<AddMessage, "type" | "id">;
   shown?: () => boolean;
   decks?: () => string;
+  /** Loads tiles beyond the view for it. */
+  loadFar?: (wants: FarWant[], give: (gift: FarGift) => void) => void;
+  /** All of these have come. */
+  onFar?: () => void;
 }
 
 export interface RemoteEvents {
@@ -42,6 +47,10 @@ export class RemoteBuilds implements Remote {
   /** Whether the worker has the map as it is. */
   private fresh = false;
   private sources = new Set<string>();
+  /** Builds that are not all done yet: names and symbols come after the mesh. */
+  private open = 0;
+  /** The layers that wait for tiles beyond the view. */
+  private readonly looking = new Set<string>();
   private readonly layers = new Map<string, RemoteLayer & { added: boolean; answer?: (done?: RemoteDone) => void }>();
   /** The style's lines the worker has, and the same with the rows it has given them. */
   private lines?: { from: StyleLines; id: number; drawn: StyleLines };
@@ -121,6 +130,11 @@ export class RemoteBuilds implements Remote {
     return !!this.port && !this.broken;
   }
 
+  /** Whether nothing is under way, first lines, names and symbols included. */
+  get isIdle() {
+    return !this.open && !this.looking.size && !this.following && !this.renewal;
+  }
+
   add(id: string, layer: RemoteLayer) {
     this.layers.set(id, { ...layer, added: false });
   }
@@ -129,6 +143,7 @@ export class RemoteBuilds implements Remote {
     if (this.layers.get(id)?.added) this.post({ type: "remove", id });
     this.layers.delete(id);
     this.followers.delete(id);
+    this.looking.delete(id);
   }
 
   request(id: string, wish: RemoteWish, answer: (done?: RemoteDone) => void): boolean {
@@ -151,7 +166,7 @@ export class RemoteBuilds implements Remote {
           return false;
         }
         if (!this.port) {
-          this.port = this.open();
+          this.port = this.start();
           this.post({ type: "clear", run: this.run });
         }
         this.post(message, [...message.tiles.map(({ buffer }) => buffer), ...message.dems.map(({ data }) => data.buffer as ArrayBuffer)]);
@@ -163,7 +178,10 @@ export class RemoteBuilds implements Remote {
       }
       const isNew = !!lines && lines !== this.lines?.from;
       if (isNew) this.lines = { from: lines, id: ++this.count, drawn: new StyleLines(lines.spec, lines.globalState) };
-      if (answer) layer.answer = answer;
+      if (answer) {
+        layer.answer = answer;
+        this.open++;
+      }
       this.post({
         type,
         id,
@@ -181,7 +199,7 @@ export class RemoteBuilds implements Remote {
     }
   }
 
-  private open(): Port {
+  private start(): Port {
     const port = this.create();
     port.onmessage = ({ data }: MessageEvent<FromWorker>) => {
       if (port === this.port) this.take(data);
@@ -204,7 +222,22 @@ export class RemoteBuilds implements Remote {
     if (message.type === "ground") this.events.onGround(message.cut);
     else if (message.type === "labels") this.events.onLabels(message.labels);
     else if (message.type === "names") this.events.onNames(message);
-    else if (message.type === "first") {
+    else if (message.type === "rested") this.open--;
+    else if (message.type === "far") {
+      const { id, wants } = message;
+      const layer = this.layers.get(id);
+      if (!layer) return;
+      if (!wants.length) {
+        this.looking.delete(id);
+        layer.onFar?.();
+        return;
+      }
+      this.looking.add(id);
+      layer.loadFar?.(wants, (gift) => {
+        const { data } = gift;
+        if (this.layers.get(id) === layer) this.post({ type: "far", id, gift }, data ? [data] : []);
+      });
+    } else if (message.type === "first") {
       const lines = this.linesOf(message);
       const follower = this.followers.get(message.id);
       this.following = Math.max(0, this.following - 1);
@@ -244,6 +277,8 @@ export class RemoteBuilds implements Remote {
   private fail(error?: unknown) {
     if (this.broken) return;
     this.broken = true;
+    this.open = this.following = 0;
+    this.looking.clear();
     if (error !== undefined) console.warn("Scene3dControl: no worker for the bridges, tunnels and lifts, the map builds them itself.", error);
     this.port?.terminate();
     this.port = undefined;
@@ -259,6 +294,8 @@ export class RemoteBuilds implements Remote {
     this.followed.clear();
     this.following = 0;
     this.sources.clear();
+    this.open = 0;
+    this.looking.clear();
     this.fresh = false;
     this.post({ type: "clear", run: ++this.run });
   }
