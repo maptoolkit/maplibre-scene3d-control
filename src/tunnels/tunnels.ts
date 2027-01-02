@@ -143,14 +143,13 @@ function forked(pieces: TunnelPiece[]): TunnelPiece[] {
     const forks: { i: number; p: Point; along: number }[] = [];
     for (let i = 1; i < points.length; i++) {
       const [a, b] = [points[i - 1], points[i]];
-      const near = new Set<{ p: Point; piece: TunnelPiece }>();
       const n = Math.max(1, Math.ceil(distance(a, b) / CELL_M));
-      for (let k = 0.5; k < n; k++) for (const tip of ends.near(a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n)) near.add(tip);
-      for (const { p, piece: other } of near) {
-        if (other === piece || groupOf(other.kind) !== groupOf(piece.kind)) continue;
-        if (distance(p, first) < SNAP_M || distance(p, last) < SNAP_M || closest(p, a, b).d >= SNAP_M) continue;
-        if (!forks.some((f) => distance(f.p, p) < SNAP_M)) forks.push({ i, p, along: distance(a, p) });
-      }
+      for (let k = 0.5; k < n; k++)
+        for (const { p, piece: other } of ends.near(a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n)) {
+          if (other === piece || groupOf(other.kind) !== groupOf(piece.kind) || closest(p, a, b).d >= SNAP_M) continue;
+          if (distance(p, first) < SNAP_M || distance(p, last) < SNAP_M || forks.some((f) => distance(f.p, p) < SNAP_M)) continue;
+          forks.push({ i, p, along: distance(a, p) });
+        }
     }
     if (!forks.length) return [piece];
     forks.sort((a, b) => a.i - b.i || a.along - b.along);

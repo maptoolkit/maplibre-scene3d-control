@@ -5,7 +5,7 @@ import type { Scope, TileOptions } from "../MeshLayer";
 import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
 import { bendsOf, sidesOf } from "../styleLines";
-import { joinCoarse } from "./coarse";
+import { EDGE_UNITS, EXTENT, joinCoarse } from "./coarse";
 import { FAR_ZOOM, FarTiles, type FarAsk, type FarGift } from "./far";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
 import { tunnelSteps, type Tunnel } from "./tunnels";
@@ -28,8 +28,19 @@ const BELOW_CELLS = 3;
 /** Parts of a tunnel in coarse tiles end at each other within this distance (m), and in finer ones it runs this close to them. */
 const MEET_M = 12;
 
-/** Whether a line comes by at a point. */
-const passes = (line: { x: number; y: number }[], p: Point) => line.some((b, i) => i > 0 && closest(p, [line[i - 1].x, line[i - 1].y], [b.x, b.y]).d < MEET_M);
+/** Whether a line comes by at a point, `near` m beside it at most. */
+const passes = (line: { x: number; y: number }[], p: Point, near: number) =>
+  line.some((b, i) => i > 0 && closest(p, [line[i - 1].x, line[i - 1].y], [b.x, b.y]).d < near);
+
+/** On ground as level as that of a city, which differs by less than this (m) along the tunnel, its ends hardly change its height: not worth the tiles. */
+const RELIEF_M = 20;
+const reliefOver = ({ stations }: Tunnel) => {
+  const heights = stations.map(({ ground }) => ground).filter((h) => h < 9e3);
+  return heights.length ? Math.max(...heights) - Math.min(...heights) : 0;
+};
+
+/** So many tunnels that were followed beyond the view are kept for tiles too coarse to find their heights by place. */
+const FOLLOWED_MAX = 60;
 
 /** The ends of a tunnel at the edge of what has loaded, and a point a little farther on. */
 const openEnds = ({ stations, open }: Tunnel): { p: Point; beyond: Point }[] =>
@@ -63,8 +74,11 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected readonly ribbonOpacity: number;
   protected readonly takeover?: Takeover;
   readonly far?: FarTiles;
-  /** For which ends the tiles beyond the view have been looked through. */
+  /** For which ends the tiles beyond the view have been looked through, and all that they have been asked for. */
   private lookedFor = "";
+  private readonly sought = new Set<string>();
+  /** The tunnels found there, in mercator and with their heights. */
+  private followed: { kind: TunnelKind; points: { x: number; y: number; base: number }[] }[] = [];
 
   constructor(private readonly options: TunnelLayerOptions) {
     super(options.id, options, { parts: TUNNEL_PARTS, defaults: TUNNEL_COLORS, colors: options.colors });
@@ -89,6 +103,35 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
   protected forget() {
     super.forget();
     this.lookedFor = "";
+    this.sought.clear();
+    this.followed = [];
+  }
+
+  /** How far (m) a line in tiles of this zoom may be from the same one in those beyond the view. */
+  private nearM(scope: Scope, zoom: number) {
+    return Math.max(MEET_M, (this.tileM(scope, zoom) / EXTENT) * EDGE_UNITS);
+  }
+
+  /** As `recall`, and for an end in coarse tiles also where the line that was followed runs a little beside it. */
+  private recallEnds(scope: Scope, tunnels: { tileZoom: number }[]) {
+    const recall = this.recall(scope);
+    const zoom = tunnels.reduce((least, { tileZoom }) => Math.min(least, tileZoom), FAR_ZOOM);
+    if (zoom >= FAR_ZOOM || !this.followed.length) return recall;
+    const near = this.nearM(scope, zoom);
+    return (kind: TunnelKind, x: number, y: number) => {
+      const known = recall(kind, x, y);
+      if (known !== undefined) return known;
+      let best: { d: number; base: number } | undefined;
+      for (const { kind: other, points } of this.followed) {
+        if (other !== kind) continue;
+        for (let i = 1; i < points.length; i++) {
+          const [a, b] = [scope.fromMercator([points[i - 1].x, points[i - 1].y]), scope.fromMercator([points[i].x, points[i].y])];
+          const { d, t } = closest([x, y], a, b);
+          if (d < (best?.d ?? near)) best = { d, base: points[i - 1].base + (points[i].base - points[i - 1].base) * t };
+        }
+      }
+      return best?.base;
+    };
   }
 
   protected pieces(scope: Scope): TunnelPiece[] {
@@ -118,9 +161,9 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     const joined = pieces.some(isFar) ? yield* joinCoarse(pieces, isFar, (zoom) => this.tileM(scope, zoom)) : pieces;
     yield;
     const beside = near ? this.bridgesBeside(scope) : [];
-    const solve = () => tunnelSteps(joined, ground, this.recall(scope), ways, inside, beside);
+    const solve = () => tunnelSteps(joined, ground, this.recallEnds(scope, joined), ways, inside, beside);
     let tunnels = yield* solve();
-    if (yield* this.lookBeyond(tunnels, scope)) tunnels = yield* solve();
+    if (yield* this.lookBeyond(tunnels, scope, joined)) tunnels = yield* solve();
     this.remember(
       scope,
       tunnels.flatMap((tunnel) => this.forMemory(tunnel)),
@@ -175,12 +218,12 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
    * have loaded, and jump with every other tile: then it is followed to them through coarse tiles beyond the view, and its
    * heights are remembered as if the map had been there. Whether there are new ones now; if not, tiles may be on their way.
    */
-  private *lookBeyond(tunnels: Tunnel[], scope: Scope): Steps<boolean> {
+  private *lookBeyond(tunnels: Tunnel[], scope: Scope, joined: TunnelPiece[]): Steps<boolean> {
     const { far } = this;
     const { source } = this.options;
     const terrain = scope.map.getTerrain()?.source;
     if (!far || !terrain) return false;
-    const recall = this.recall(scope);
+    const recall = this.recallEnds(scope, joined);
     const long = longKinds(this.options.kinds);
     // What is still to come in the view itself may have the end.
     const due = scope.loaded ? [] : (scope.map.coveringTiles?.({ tileSize: 512 }) ?? []).map(({ canonical }) => canonical);
@@ -190,13 +233,18 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     };
     const loose = tunnels.flatMap((tunnel) => {
       const { kind, looks } = tunnel;
-      if (!long.includes(kind) || looks.some(({ tileZoom }) => tileZoom < FAR_ZOOM)) return [];
-      return openEnds(tunnel).flatMap(({ p, beyond }) => (recall(kind, ...p) === undefined && !isDue(beyond) ? [{ kind, p }] : []));
+      if (!long.includes(kind) || reliefOver(tunnel) < RELIEF_M) return [];
+      const near = this.nearM(scope, Math.min(...looks.map(({ tileZoom }) => tileZoom)));
+      return openEnds(tunnel).flatMap(({ p, beyond }) => (recall(kind, ...p) === undefined && !isDue(beyond) ? [{ kind, p, near }] : []));
     });
     if (!loose.length) return false;
     const key = `${far.version}|${loose.map(({ kind, p }) => kind + scope.toMercator(p).map((v) => Math.round(v * 1e7))).join()}`;
     if (key === this.lookedFor) return false;
     this.lookedFor = key;
+    // Each end is followed once; a tunnel whose own ends the tiles do not have would go on for ever.
+    const places = loose.map(({ kind, p }) => kind + scope.toMercator(p).map((v) => Math.round(v * 1e5)));
+    const isNew = places.some((place) => !this.sought.has(place));
+    for (const place of places) this.sought.add(place);
     const tileOf = (p: Point) => scope.toMercator(p).map((v) => Math.floor(v * 2 ** FAR_ZOOM));
     const wanted = loose.map(({ p }) => tileOf(p));
     const { lng, lat } = scope.map.getCenter();
@@ -213,13 +261,18 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       const all = yield* tunnelSteps(pieces, (x, y) => map.terrain.getDrawnElevationForLngLat(there.toLngLat([x, y])));
       yield;
       // Those that have a loose end in the view, and what hangs together with them.
-      const near = new Set(all.filter(({ kind, stations }) => loose.some((end) => end.kind === kind && passes(stations, end.p))));
+      const near = new Set(all.filter(({ kind, stations }) => loose.some((end) => end.kind === kind && passes(stations, end.p, end.near))));
       const endsOf = ({ stations }: Tunnel) => [stations[0], stations[stations.length - 1]];
       const meet = (a: Tunnel, b: Tunnel) => endsOf(a).some((p) => endsOf(b).some((q) => distance([p.x, p.y], [q.x, q.y]) < MEET_M));
       for (const tunnel of near) for (const other of all) if (!near.has(other) && meet(tunnel, other)) near.add(other);
       for (const tunnel of near) {
         if (tunnel.settled) {
           this.remember(there, this.forMemory(tunnel, 0));
+          const points = tunnel.stations.map(({ x, y, base }) => {
+            const at = scope.toMercator([x, y]);
+            return { x: at[0], y: at[1], base };
+          });
+          this.followed = [...this.followed.slice(1 - FOLLOWED_MAX), { kind: tunnel.kind, points }];
           found = true;
         }
         for (const { beyond } of openEnds(tunnel)) wanted.push(tileOf(beyond));
@@ -229,6 +282,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       source,
       terrain,
       wanted.map(([x, y]) => ({ x, y })),
+      isNew,
     );
     return found;
   }

@@ -71,26 +71,67 @@ describe("a tunnel without an end in the view", () => {
     toMercator: ([x, y]: number[]) => [cx + x * M, cy - y * M],
     fromMercator: ([x, y]: number[]) => [(x - cx) / M, (cy - y) / M],
   } as unknown as Scope;
-  type Inner = { recall: (scope: Scope) => never; lookBeyond: (tunnels: Tunnel[], scope: Scope) => Generator<void, boolean> };
+  /** The ground that has loaded, which rises from this height on. */
+  const slope = (from: number) => (x: number) => from + (x + 300) / 10;
+  type Inner = { recall: (scope: Scope) => never; lookBeyond: (tunnels: Tunnel[], scope: Scope, pieces: TunnelPiece[]) => Generator<void, boolean> };
 
   it("lies as its ends do, whatever ground has loaded", () => {
     const asked: FarWant[] = [];
     const layer = new TunnelLayer({ id: "t", source: "mtk", sourceLayer: "road", tileZoom: 14, kinds: ["motorway"], loadFar: (w) => void asked.push(...w) });
     const inner = layer as unknown as Inner;
     const piece = { points: [[-300, 0], [300, 0]], kind: "motorway", ramp: false, layer: -1, properties: {}, tileZoom: 14, open: [true, true] } as unknown as TunnelPiece; // prettier-ignore
-    const solve = (ground: number) => buildTunnels([piece], () => ground, inner.recall(scope));
+    const solve = (ground: number) => buildTunnels([piece], slope(ground), inner.recall(scope));
     const heightsOf = (tunnels: Tunnel[]) => tunnels[0].stations.map(({ base }) => Math.round(base));
     expect(heightsOf(solve(1800))[0]).toBe(1793);
-    expect(finish(inner.lookBeyond(solve(1800), scope) as never)).toBe(false);
+    expect(finish(inner.lookBeyond(solve(1800), scope, [piece]) as never)).toBe(false);
     expect(asked).toHaveLength(2);
     expect(layer.isIdle).toBe(false);
     for (const want of asked) layer.give(giftOf(want));
     expect(layer.isIdle).toBe(true);
-    expect(finish(inner.lookBeyond(solve(1800), scope) as never)).toBe(true);
+    expect(finish(inner.lookBeyond(solve(1800), scope, [piece]) as never)).toBe(true);
     for (const ground of [1800, 1950]) for (const h of heightsOf(solve(ground))) expect(Math.abs(h - 1200)).toBeLessThan(10);
     // It is not followed again, and asks for nothing more.
-    expect(finish(inner.lookBeyond(solve(1800), scope) as never)).toBe(false);
+    expect(finish(inner.lookBeyond(solve(1800), scope, [piece]) as never)).toBe(false);
     expect(asked).toHaveLength(2);
+  });
+
+  it("asks for nothing below level ground", () => {
+    const loadFar = vi.fn<(wants: FarWant[]) => void>();
+    const layer = new TunnelLayer({ id: "t", source: "mtk", sourceLayer: "road", tileZoom: 14, kinds: ["motorway"], loadFar });
+    const piece = { points: [[-300, 0], [300, 0]], kind: "motorway", ramp: false, layer: -1, properties: {}, tileZoom: 14, open: [true, true] } as unknown as TunnelPiece; // prettier-ignore
+    expect(
+      finish(
+        (layer as unknown as Inner).lookBeyond(
+          buildTunnels([piece], (x) => 100 + x / 100),
+          scope,
+          [piece],
+        ) as never,
+      ),
+    ).toBe(false);
+    expect(loadFar).not.toHaveBeenCalled();
+  });
+
+  it("does so in coarse tiles too, where its line runs a little beside that of the finer ones", () => {
+    const layer = new TunnelLayer({ id: "t", source: "mtk", sourceLayer: "road", tileZoom: 14, kinds: ["motorway"], loadFar: (w) => w.forEach((want) => setTimeout(() => layer.give(giftOf(want)))) }); // prettier-ignore
+    const inner = layer as unknown as Inner & { recallEnds: (scope: Scope, pieces: TunnelPiece[]) => never };
+    const piece = { points: [[-300, 20], [300, 15]], kind: "motorway", ramp: false, layer: -1, properties: {}, tileZoom: 10, open: [true, true] } as unknown as TunnelPiece; // prettier-ignore
+    const solve = () => buildTunnels([piece], slope(1800), inner.recallEnds(scope, [piece]));
+    const look = () => finish(inner.lookBeyond(solve(), scope, [piece]) as never);
+    vi.useFakeTimers();
+    expect(look()).toBe(false);
+    vi.runAllTimers();
+    vi.useRealTimers();
+    expect(look()).toBe(true);
+    for (const { base } of solve()[0].stations) expect(Math.abs(base - 1200)).toBeLessThan(10);
+  });
+
+  it("is not followed for ever where the tiles have no end of it", () => {
+    let asked = 0;
+    const far = new FarTiles((wants) => void (asked += wants.length));
+    for (let x = 0; x < 200; x++) far.want("mtk", "dem", [{ x, y: 0 }], !x);
+    expect(asked).toBe(60);
+    far.want("mtk", "dem", [{ x: 500, y: 0 }], true);
+    expect(asked).toBe(62);
   });
 });
 

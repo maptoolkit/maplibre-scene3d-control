@@ -23,8 +23,8 @@ export type FarAsk = (wants: FarWant[]) => void;
 /** The tiles in which a tunnel is followed to its ends: coarse, but the course of a long one is exact there. The heights are those MapLibre takes for them. */
 export const FAR_ZOOM = 12;
 const HEIGHT_ZOOM = 11;
-/** More tiles than this are not kept: the longest tunnels there are take about ten. */
-const TILES_MAX = 40;
+/** So many tiles, heights included, are loaded for the ends of one view at most, and not many more kept: the longest tunnel there is takes about 15. */
+const TILES_MAX = 60;
 /** What the canvas of a browser that hides its pixels gives lies outside of these heights (m) somewhere. */
 const [LOWEST, HIGHEST] = [-1000, 9000];
 const CHECKS = 97;
@@ -60,6 +60,7 @@ const keyOf = ({ what, source, z, x, y }: FarWant) => `${what}|${source}|${z}/${
 export class FarTiles {
   private readonly known = new Map<string, TileData | DemData | undefined>();
   private readonly pending = new Set<string>();
+  private asked = 0;
   /** Counts how often all that was asked for has come. */
   version = 0;
 
@@ -69,9 +70,12 @@ export class FarTiles {
     return this.pending.size > 0;
   }
 
-  /** Sees to it that the tiles (of {@link FAR_ZOOM}) come, with their heights. */
-  want(source: string, terrain: string, tiles: { x: number; y: number }[]) {
-    if (this.known.size > TILES_MAX && !this.pending.size) this.known.clear();
+  /** Sees to it that the tiles (of {@link FAR_ZOOM}) come, with their heights. `isNew`: for other ends than before. */
+  want(source: string, terrain: string, tiles: { x: number; y: number }[], isNew = true) {
+    if (isNew) {
+      this.asked = 0;
+      if (this.known.size > TILES_MAX && !this.pending.size) this.known.clear();
+    }
     const d = FAR_ZOOM - HEIGHT_ZOOM;
     const wants = tiles
       .flatMap(({ x, y }): FarWant[] => [
@@ -80,7 +84,8 @@ export class FarTiles {
       ])
       .filter((want) => {
         const key = keyOf(want);
-        if (this.known.has(key) || this.pending.has(key)) return false;
+        if (this.known.has(key) || this.pending.has(key) || this.asked >= TILES_MAX) return false;
+        this.asked++;
         this.pending.add(key);
         return true;
       });
