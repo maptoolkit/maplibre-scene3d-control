@@ -4,12 +4,13 @@ import { viewAround } from "./globe";
 import { boxesOf, inView } from "./inView";
 import { LngLat, MercatorCoordinate } from "./mercator";
 import type { Ground, Point } from "./bridges/types";
-import { finish, GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
+import { GROW_UNIT, pack, PACKED_BYTES, QUAD, type Steps } from "./mesh";
 import { ribbonBoxesOf, groundOf, RibbonRenderer } from "./RibbonRenderer";
 import type { NameCourse, Names, NameSort, NameTiles } from "./names";
 import type { LabelLine } from "./bridges/labels";
 import { ribbonSteps, type Look, type Ribbon, type StyleLines } from "./styleLines";
-import type { Built } from "./worker/protocol";
+import type { Built, First } from "./worker/protocol";
+import { cutter as spansCutter } from "./groundLines";
 
 /** At most one rebuild in this time (ms): tiles arrive one by one. */
 const REBUILD_MS = 250;
@@ -17,6 +18,9 @@ const REBUILD_MS = 250;
 const REBUILD_PAUSE = 4;
 /** A rebuild in steps goes on for this long (ms) at a time, then the map gets its turn: less while it moves, for the frames in between. */
 const SLICE_MS = { moving: 12, still: 32 };
+
+/** A line goes on at the height of another one that ends this close (m). */
+const AT_END_M = 20;
 
 /** MapLibre draws the terrain of a tile with so many cells to a side, less than its height at a point tells. */
 export const TERRAIN_CELLS = 128;
@@ -54,6 +58,8 @@ export interface Remote {
    * Without `built` nothing has changed. `lines` have the rows that the ribbons name.
    */
   request(layer: string, wish: RemoteWish, answer: (done?: RemoteDone) => void): boolean;
+  /** From now on gives a layer the lines of what its builds do not have yet, as soon as its tiles are there; see {@link MeshLayer.firstSteps}. */
+  follow(layer: string, source: string, wish: () => RemoteWish, show: (first?: First, lines?: StyleLines) => void): void;
   remove(layer: string): void;
   /** Whether it takes the builds. */
   readonly isWorking: boolean;
@@ -69,6 +75,10 @@ export interface RemoteDone {
   made?: unknown;
   lines?: StyleLines;
   took: number;
+  /** It was built with lines the style no longer has, and is not given: another one is needed. */
+  isOld?: boolean;
+  /** What this build does not have, of tiles that came while it ran. */
+  first?: First;
 }
 
 /** A line as one tile holds it. */
@@ -98,6 +108,15 @@ export interface Scope {
   /** What this build has read from the tiles: the same all along, also when it takes its time. */
   read?: Reads;
 }
+
+/** What a build was made of, in mercator and by kind, and how high (m) the lines on the map end there. */
+export interface Made {
+  lines: Map<string, Point[][]>;
+  ends: { at: Point; height: number }[];
+}
+/** A line that the builds have lies this close (m) to the same one in a tile of another zoom, or so many pixels of that tile. */
+const SAME_M = 3;
+const TILE_PX = 512;
 
 /** The lines of a feature inside its tile; `wanted` picks them by their whole course. */
 export type Cutter = (feature: TileFeature, wanted?: (points: Point[]) => boolean) => Piece[];
@@ -246,6 +265,9 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** Draws other lines under the ground, right after those of the layer. */
   drawBuried?: (args: CustomRenderMethodInput) => void;
   private ribbonRenderer?: RibbonRenderer;
+  /** The lines of what has no mesh yet. */
+  private firstRenderer?: RibbonRenderer;
+  private firstOrigin = new MercatorCoordinate(0, 0);
   private lines?: StyleLines;
   private key = "";
   /** The vertices are metres around this point. */
@@ -277,6 +299,14 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** What tells a piece from another one in the same place. */
   protected abstract keyOf(piece: P): string;
   protected abstract build(pieces: P[], ground: Ground, scope: Scope): Float32Array | Steps<Float32Array>;
+  /** The lines for what of `pieces` the builds do not have yet: quick and plain, at about the height of the mesh that follows. */
+  protected first?(pieces: P[], ground: Ground, scope: Scope, heightAt: (p: Point) => number | undefined): Ribbon[] | Steps<Ribbon[]>;
+  /** What of the tiles the style leaves to this layer. */
+  protected firstPieces(scope: Scope): P[] {
+    return this.pieces(scope);
+  }
+  /** Whether a build draws a piece. */
+  protected draws?(piece: P): boolean;
   /** After a build, and also when there was nothing to build: other tiles may have loaded. */
   protected settle?(scope: Scope, built: boolean): void;
   /** By how much (m) each of the mesh's widths is larger at a zoom than it was built. */
@@ -306,6 +336,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) console.error(`Scene3dControl: ${this.id} shader`, gl.getProgramInfoLog(program));
     this.program = program;
     this.ribbonRenderer = new RibbonRenderer(gl, this.id);
+    this.firstRenderer = new RibbonRenderer(gl, this.id, this.ribbonRenderer);
     this.buffer = gl.createBuffer()!;
     this.indices = gl.createBuffer()!;
     this.vao = gl.createVertexArray()!;
@@ -334,6 +365,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     map.on("terrain", this.schedule);
     map.on("moveend", this.schedule);
     map.on("idle", this.schedule);
+    if (this.first) this.tiles.remote?.follow(this.id, this.tiles.source, this.wish, this.putFirst);
     this.schedule();
   }
 
@@ -357,9 +389,11 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       gl.deleteBuffer(this.buffer!);
       gl.deleteBuffer(this.indices!);
       gl.deleteVertexArray(this.vao!);
+      this.firstRenderer?.remove();
       this.ribbonRenderer?.remove();
     }
-    this.ribbonRenderer = this.lines = undefined;
+    this.ribbonRenderer = this.firstRenderer = this.lines = undefined;
+    this.finished = undefined;
     this.map = this.gl = undefined;
     this.quads = this.indexed = 0;
     this.key = "";
@@ -375,21 +409,26 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const { map, gl, program } = this;
     if (!map || !gl || !program || !this.shown) return;
     const terrain = map.getTerrain();
-    const { matrix, globe } = viewAround(this.origin, args.defaultProjectionData);
+    const view = viewAround(this.origin, args.defaultProjectionData);
+    const { matrix, globe } = view;
     const exaggeration = terrain?.exaggeration ?? 1;
-    const ribbons = () =>
-      this.ribbonRenderer?.draw({
+    const draw = (renderer: RibbonRenderer | undefined, origin: MercatorCoordinate, { matrix, globe }: typeof view) =>
+      renderer?.draw({
         matrix,
         globe,
         exaggeration,
         zoom: map.getZoom(),
-        latitude: this.origin.toLngLat().lat,
+        latitude: origin.toLngLat().lat,
         globalState: map.getGlobalState?.() ?? {},
         opacity: this.ribbonOpacity,
         buried: this.buried,
         centre: map.getCenterElevation(),
         ground: groundOf(map),
       });
+    const ribbons = () => {
+      if (this.firstRenderer?.isUsed) draw(this.firstRenderer, this.firstOrigin, viewAround(this.firstOrigin, args.defaultProjectionData));
+      draw(this.ribbonRenderer, this.origin, view);
+    };
     // Under the ground before the rest, so that they do not shine through what stands in the open.
     if (this.buried) {
       ribbons();
@@ -459,27 +498,32 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** The build asked for elsewhere, until its answer comes. */
   private asking?: object;
 
+  private wish = (): RemoteWish => ({
+    lines: this.tiles.lines?.(),
+    sources: [this.tiles.source, ...this.otherSources()],
+    courses: this.wantsCourses(),
+  });
+
   /** Asks for a build elsewhere; `false` if this layer has to do it itself. */
   private ask(): boolean {
-    const { remote, source } = this.tiles;
+    const { remote } = this.tiles;
     if (!remote) return false;
     const asking = (this.asking = {});
-    const wish = { lines: this.tiles.lines?.(), sources: [source, ...this.otherSources()], courses: this.wantsCourses() };
-    const isAsked = remote.request(this.id, wish, (done) => {
+    const isAsked = remote.request(this.id, this.wish(), (done) => {
       if (this.asking !== asking) return;
       this.asking = undefined;
       if (!done) {
         this.took = 0;
-        this.advance((this.work = this.rebuild()));
+        this.advance((this.work = this.allSteps()));
         return;
       }
       this.took = done.took;
-      if (done.built) this.put(done.built, done.lines, done.made);
+      if (done.built) this.put(done.built, done.lines, done.made, done.first);
       else if (done.made !== undefined) {
         this.take?.(done.made);
         this.drawn?.();
       }
-      if (this.stale) {
+      if (this.stale || done.isOld) {
         this.stale = false;
         this.schedule();
       }
@@ -498,13 +542,106 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
   /** In a worker: where a build goes instead of onto the map. */
   private onBuilt?: (built: Built) => void;
   /** Builds for a map elsewhere, of which `map` is a view; whether there was anything to do. `rest` does what the mesh need not wait for. */
-  buildFor(map: MaplibreMap): { built?: Built; made: (courses: boolean) => unknown; rest: () => void } {
+  *buildFor(map: MaplibreMap): Steps<{ built?: Built; made: (courses: boolean) => unknown; rest: Steps<void> }> {
     let built: Built | undefined;
     this.map = map;
     this.onBuilt = (result) => (built = result);
     const work = this.rebuild();
-    while (!built && !work.next().done);
-    return { built, made: (courses) => this.made?.(courses), rest: () => finish(work) };
+    while (!built && !work.next().done) if (!built) yield;
+    return { built, made: (courses) => this.made?.(courses), rest: work };
+  }
+
+  /** What the last build was made of, and the same of the one under way. */
+  private finished?: Made;
+  private making?: Made;
+  /** What of it lies on the map now, for {@link MeshLayer.firstSteps} of another layer. */
+  get isMadeOf(): Made | undefined {
+    return this.finished;
+  }
+
+  private note(pieces: P[], { toMercator }: Scope, exaggeration: number): Made {
+    const lines: Made["lines"] = new Map();
+    for (const piece of pieces) {
+      if (this.draws?.(piece) === false) continue;
+      const { kind } = piece as P & { kind?: string };
+      const line = piece.points.map(toMercator);
+      const found = lines.get(kind ?? "");
+      if (found) found.push(line);
+      else lines.set(kind ?? "", [line]);
+    }
+    const ends = this.ribbons.flatMap(({ points }) =>
+      [points[0], points[points.length - 1]].map(({ x, y, base, offset }) => ({ at: toMercator([x, y]), height: base + offset / exaggeration })),
+    );
+    return { lines, ends };
+  }
+
+  /**
+   * The style's lines of what is in the tiles but in no build yet. A build takes a slow device seconds, and the style has
+   * left these lines out all the while: a gap in the road. `others` have a part of it.
+   */
+  *firstSteps(map: MaplibreMap, others: (Made | undefined)[] = []): Steps<First | undefined> {
+    const terrain = map.getTerrain();
+    const exaggeration = terrain ? (terrain.exaggeration ?? 1) : +this.onFlat;
+    const lines = this.tiles.lines?.();
+    if (!this.first || !exaggeration || !lines || !map.getSource(this.tiles.source)) return undefined;
+    const scope = this.scopeOf(map);
+    const pieces = this.firstPieces(scope);
+    const known = [this.finished, ...others].filter((made) => made !== undefined);
+    const cutters = new Map<string, ReturnType<typeof spansCutter>>();
+    const rest = pieces.flatMap((piece): P[] => {
+      const { kind = "", tileZoom = this.tiles.tileZoom } = piece as P & { kind?: string; tileZoom?: number };
+      const key = `${kind}${tileZoom}`;
+      let cut = cutters.get(key);
+      if (!cut) {
+        const spans = known.flatMap((made) => made.lines.get(kind) ?? []).map((line) => line.map(scope.fromMercator));
+        cutters.set(key, (cut = spansCutter(spans, Math.max(SAME_M, this.tileM(scope, tileZoom) / TILE_PX))));
+      }
+      const { points } = piece;
+      const found = cut(points);
+      if (!found.cut) return [piece];
+      // It goes on where a build has the rest.
+      return found.rest.map((part) => {
+        const isEnd = [part[0] === points[0], part[part.length - 1] === points[points.length - 1]];
+        const flags = (own?: [boolean, boolean]) => isEnd.map((is, i) => !is || !!own?.[i]) as [boolean, boolean];
+        return { ...piece, points: part, cut: flags(piece.cut), open: flags(piece.open) };
+      });
+    });
+    if (!rest.length) return undefined;
+    yield;
+    const ends = known.flatMap((made) => made.ends).map(({ at, height }) => ({ p: scope.fromMercator(at), height }));
+    const heightAt = ([x, y]: Point) => ends.find(({ p }) => Math.hypot(p[0] - x, p[1] - y) < AT_END_M)?.height;
+    const ground: Ground = (x, y) => {
+      if (scope.flat) return 0;
+      const h = elevation(map, scope.toLngLat([x, y]));
+      return h === undefined ? undefined : h / exaggeration;
+    };
+    const first = this.first(rest, ground, scope, heightAt);
+    const found = Array.isArray(first) ? first : yield* first;
+    yield;
+    const ribbons = yield* ribbonSteps(found, lines);
+    const ribbonBoxes = yield* ribbonBoxesOf(ribbons);
+    const [x, y] = scope.toMercator([0, 0]);
+    return { ribbons, ribbonBoxes, origin: [x, y] };
+  }
+
+  private putFirst = (first?: First, lines?: StyleLines) => {
+    const { map, firstRenderer } = this;
+    if (!map || !firstRenderer || (!first && !firstRenderer.isUsed)) return;
+    if (first && lines) {
+      this.firstOrigin = new MercatorCoordinate(...first.origin);
+      firstRenderer.set(first.ribbons, lines, first.ribbonBoxes);
+    } else firstRenderer.clear();
+    map.triggerRepaint();
+  };
+
+  /** All that is to do on the map's own thread. */
+  private *allSteps(): Steps<void> {
+    if (this.map && this.first) {
+      const first = yield* this.firstSteps(this.map);
+      this.putFirst(first, this.tiles.lines?.());
+      yield;
+    }
+    yield* this.rebuild();
   }
 
   protected schedule = () => {
@@ -525,7 +662,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
       }
       if (this.ask()) return;
       this.took = 0;
-      this.advance((this.work = this.rebuild()));
+      this.advance((this.work = this.allSteps()));
     }, pause);
   };
 
@@ -559,25 +696,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     const flat = !terrain;
     const exaggeration = terrain ? (terrain.exaggeration ?? 1) : +this.onFlat;
     if (!map || !(gl || this.onBuilt) || !exaggeration || !map.getSource(this.tiles.source)) return;
-    const origin = MercatorCoordinate.fromLngLat(map.getCenter());
-    const scale = origin.meterInMercatorCoordinateUnits();
-    const toMercator = ([x, y]: Point): Point => [origin.x + x * scale, origin.y - y * scale];
-    const fromMercator = ([x, y]: Point): Point => [(x - origin.x) / scale, (origin.y - y) / scale];
-    const loaded = map.areTilesLoaded();
-    const scope: Scope = {
-      map,
-      read: this.readsOf(map),
-      loaded,
-      flat,
-      toMercator,
-      fromMercator,
-      toLngLat: (p) => new MercatorCoordinate(...toMercator(p)).toLngLat(),
-      // As MercatorCoordinate.fromLngLat, without an object per point.
-      toLocal: ([lng, lat]) => [
-        ((180 + lng) / 360 - origin.x) / scale,
-        (origin.y - (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360) / scale,
-      ],
-    };
+    const scope = this.scopeOf(map);
+    const { loaded, toMercator } = scope;
     const pieces = this.pieces(scope);
     // The key is in mercator, the origin moves with the map.
     const at = (p: Point) => toMercator(p).map((v) => Math.round(v * 1e8));
@@ -612,6 +732,7 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     this.lines = lines;
     const built = this.build(pieces, ground, scope);
     const vertices = built instanceof Float32Array ? built : yield* built;
+    this.making = this.note(pieces, scope, exaggeration);
     yield;
     const mesh = yield* pack(vertices);
     yield;
@@ -624,7 +745,8 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     yield;
     const ribbonBoxes = ribbons && (yield* ribbonBoxesOf(ribbons));
     yield;
-    const result: Built = { mesh, boxes, ribbons, ribbonBoxes, origin: [origin.x, origin.y], flat };
+    const result: Built = { mesh, boxes, ribbons, ribbonBoxes, origin: toMercator([0, 0]), flat };
+    this.finished = this.making;
     if (this.onBuilt) this.onBuilt(result);
     else this.put(result, lines);
     // Last, so that nothing waits for them.
@@ -637,12 +759,35 @@ export abstract class MeshLayer<Part extends string, P extends Piece> implements
     names.settle(true, scope, this.nameTiles(scope));
   }
 
+  /** Around the middle of the map as it is now. */
+  private scopeOf(map: MaplibreMap): Scope {
+    const origin = MercatorCoordinate.fromLngLat(map.getCenter());
+    const scale = origin.meterInMercatorCoordinateUnits();
+    const toMercator = ([x, y]: Point): Point => [origin.x + x * scale, origin.y - y * scale];
+    const fromMercator = ([x, y]: Point): Point => [(x - origin.x) / scale, (origin.y - y) / scale];
+    return {
+      map,
+      read: this.readsOf(map),
+      loaded: map.areTilesLoaded(),
+      flat: !map.getTerrain(),
+      toMercator,
+      fromMercator,
+      toLngLat: (p) => new MercatorCoordinate(...toMercator(p)).toLngLat(),
+      // As MercatorCoordinate.fromLngLat, without an object per point.
+      toLocal: ([lng, lat]) => [
+        ((180 + lng) / 360 - origin.x) / scale,
+        (origin.y - (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360) / scale,
+      ],
+    };
+  }
+
   /** Puts a build on the map; `made` comes with one from elsewhere. */
-  private put({ mesh, boxes, ribbons, ribbonBoxes, origin, flat }: Built, lines?: StyleLines, made?: unknown) {
+  private put({ mesh, boxes, ribbons, ribbonBoxes, origin, flat }: Built, lines?: StyleLines, made?: unknown, first?: First) {
     const { map, gl } = this;
     if (!map || !gl) return;
     if (made !== undefined) this.take?.(made);
     if (lines && ribbons) this.ribbonRenderer!.set(ribbons, lines, ribbonBoxes);
+    this.putFirst(first, lines);
     this.origin = new MercatorCoordinate(...origin);
     this.drawnFlat = flat;
     this.drawn?.();

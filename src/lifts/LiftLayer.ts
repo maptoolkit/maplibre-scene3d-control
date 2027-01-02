@@ -2,7 +2,7 @@ import { closest } from "../bridges/network";
 import type { Ground, Point } from "../bridges/types";
 import { MeshLayer, TERRAIN_CELLS, type Scope, type TileOptions } from "../MeshLayer";
 import { EDGE_UNITS, EXTENT } from "../tunnels/coarse";
-import { looksAlong, sidesOf } from "../styleLines";
+import { looksAlong, sidesOf, type Ribbon } from "../styleLines";
 import { buildLifts, type Lift } from "./lifts";
 import { buildLiftMesh, LIFT_PARTS } from "./mesh";
 import { LIFT_COLORS, LIFT_PROFILES, liftFilter, type LiftKind, type LiftPart, type LiftPiece } from "./types";
@@ -27,6 +27,13 @@ export interface LiftLayerOptions extends TileOptions {
   id: string;
   kinds: readonly LiftKind[];
   colors?: Partial<Record<LiftPart, string>>;
+}
+
+/** The ropes of a lift as the line the style draws. */
+function ribbonOf({ kind, supports, coarse = 0 }: Lift, looks: ReturnType<typeof looksAlong>): Ribbon {
+  const sides = sidesOf(supports);
+  const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
+  return { points, looks: looks(kind, supports), facing: true, farther: -THROUGH_CELLS * coarse * CELL_COARSE };
 }
 
 /** Draws the aerial lifts of a vector source as ropes on generic pylons over the map's terrain. */
@@ -92,19 +99,19 @@ export class LiftLayer extends MeshLayer<LiftPart, LiftPiece> {
     const all = [...lifts, ...[...shown].map((i) => known[i])];
     const near = this.options.models === false ? [] : all.filter(({ coarse }) => coarse === undefined);
     const looks = looksAlong(pieces);
-    this.ribbons = all
-      .filter((lift) => !near.includes(lift))
-      .map(({ kind, supports, coarse = 0 }) => {
-        const sides = sidesOf(supports);
-        const points = supports.map(({ x, y, at, ground, height }, i) => ({ x, y, at, side: sides[i], base: ground, offset: height }));
-        return { points, looks: looks(kind, supports), facing: true, farther: -THROUGH_CELLS * coarse * CELL_COARSE };
-      });
+    this.ribbons = all.filter((lift) => !near.includes(lift)).map((lift) => ribbonOf(lift, looks));
     this.naming = {
       sort: "lifts",
       courses: all.map((lift) => ({ type: "aerialway", zoom: this.zoomOf(lift, scope), points: this.ropeOf(lift, scope) })),
       roads: [],
     };
     return buildLiftMesh(near, this.grow);
+  }
+
+  /** As from afar: the ropes alone. */
+  protected first(pieces: LiftPiece[], ground: Ground, scope: Scope): Ribbon[] {
+    const looks = looksAlong(pieces);
+    return buildLifts(pieces, ground, this.water(scope)).map((lift) => ribbonOf(lift, looks));
   }
 
   /** The zoom of the tiles a lift is from, by how far their points are off. */

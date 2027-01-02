@@ -3,11 +3,11 @@ import type { Map as MaplibreMap } from "maplibre-gl";
 import { describe, expect, it, vi } from "vitest";
 import { finish, GROW_UNIT, MeshBuilder, pack, PACKED_BYTES, QUAD, VERTEX_FLOATS } from "../src/mesh";
 import type { RemoteDone } from "../src/MeshLayer";
-import { StyleLines } from "../src/styleLines";
+import { RIBBON_FLOATS, StyleLines } from "../src/styleLines";
 import { Builder } from "../src/worker/builder";
 import { plain, RemoteBuilds, type Port } from "../src/worker/client";
 import { Mirror } from "../src/worker/mirror";
-import type { FromWorker, ToWorker } from "../src/worker/protocol";
+import type { First, FromWorker, ToWorker } from "../src/worker/protocol";
 import { ViewReader } from "../src/worker/view";
 
 const Z = 14;
@@ -87,14 +87,15 @@ function mapOf() {
       this.canonical = { z, x, y };
     }
   }
+  const ids = ["a"];
   const tile = { tileID: new Id(Z, 0, Z, X, Y), latestFeatureIndex: { rawTileData: raw, encoding: "mvt" } };
   const heights = { tileID: new Id(Z, 0, Z, X, Y), dem: dem() };
-  const listeners = new Map<string, Set<() => void>>();
-  const manager = { getRenderableIds: () => ["a"], getTileByID: () => tile };
+  const listeners = new Map<string, Set<(e?: object) => void>>();
+  const manager = { getRenderableIds: () => ids, getTileByID: () => tile };
   const map = {
     on: (type: string, f: () => void) => void listeners.set(type, (listeners.get(type) ?? new Set()).add(f)),
     off: (type: string, f: () => void) => void listeners.get(type)?.delete(f),
-    fire: (type: string) => listeners.get(type)?.forEach((f) => f()),
+    fire: (type: string, e?: object) => listeners.get(type)?.forEach((f) => f(e)),
     style: { tileManagers: { mtk: manager } as Record<string, unknown> },
     _camera: { transform: { tileZoom: Z } },
     terrain: {
@@ -111,7 +112,7 @@ function mapOf() {
     areTilesLoaded: () => true,
     coveringTiles: () => [tile.tileID],
   };
-  return { map: map as unknown as MaplibreMap, tile, heights, fire: map.fire };
+  return { map: map as unknown as MaplibreMap, tile, heights, ids, fire: map.fire };
 }
 /** The middle of the tile. */
 class Mirrored {
@@ -125,7 +126,7 @@ const options = { id: "b", source: "mtk", sourceLayer: "road", tileZoom: Z, kind
 const lines = new StyleLines([{ id: "road", type: "line", source: "mtk", paint: { "line-color": "#f00", "line-width": 6 } }]);
 
 /** A worker in the same thread; `post` holds its answers back. */
-function port(post = (f: () => void) => f()) {
+function port(post = (f: () => void) => f(), pause?: (go: () => void) => void) {
   const sent: ToWorker[] = [];
   const it = {
     onmessage: null as Port["onmessage"],
@@ -139,13 +140,13 @@ function port(post = (f: () => void) => f()) {
   const builder = new Builder((message: FromWorker) => {
     const data = structuredClone(message);
     post(() => it.onmessage?.call(it as never, { data } as MessageEvent));
-  });
+  }, pause);
   return { port: it, sent };
 }
 
-const setup = (post?: (f: () => void) => void) => {
+const setup = (post?: (f: () => void) => void, pause?: (go: () => void) => void) => {
   const scene = mapOf();
-  const worker = port(post);
+  const worker = port(post, pause);
   const events = { onGround: vi.fn(), onLabels: vi.fn(), onNames: vi.fn() };
   const remote = new RemoteBuilds(scene.map, () => worker.port, events);
   const add = () => remote.add("b", { message: { kind: "bridges", options: plain(options), takeover: true, labels: false } });
@@ -243,6 +244,82 @@ describe("the worker's builds", () => {
     expect(next.answer).toHaveBeenCalledOnce();
     expect(next.answer.mock.calls[0][0]!.built).toBeDefined();
     expect(events.onGround).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the first lines", () => {
+  const follow = (scene: ReturnType<typeof setup>) => {
+    const show = vi.fn<(first?: First, lines?: StyleLines) => void>();
+    scene.remote.follow("b", "mtk", () => ({ lines, sources: ["mtk"], courses: true }), show);
+    expect(show).not.toHaveBeenCalled();
+    scene.fire("render");
+    return show;
+  };
+  /** The heights of the northern bridge. */
+  const heightsOf = ({ ribbons }: First) =>
+    Array.from({ length: ribbons.length / RIBBON_FLOATS }, (_, i) => ribbons.subarray(i * RIBBON_FLOATS)).flatMap(([, y, base]) => (y > 0 ? [base] : []));
+
+  it("span the valley before anything is built", () => {
+    const scene = setup();
+    const show = follow(scene);
+    expect(typesOf(scene.sent)).toEqual(["clear", "view", "add", "first"]);
+    const [first, drawn] = show.mock.calls[0];
+    const heights = heightsOf(first!);
+    expect(heights.length).toBeGreaterThan(0);
+    expect(Math.min(...heights)).toBeGreaterThan(99);
+    expect(drawn!.table(15, 47, {}).length).toBeGreaterThan(0);
+  });
+
+  it("are asked for again only when the map shows other tiles", () => {
+    const scene = setup();
+    const show = follow(scene);
+    scene.fire("render");
+    scene.fire("render");
+    expect(show).toHaveBeenCalledTimes(1);
+    scene.ids.push("b");
+    scene.fire("render");
+    expect(show).toHaveBeenCalledTimes(2);
+  });
+
+  it("get the heights of terrain that comes later, also on a map at rest", () => {
+    vi.useFakeTimers();
+    const scene = setup();
+    const show = follow(scene);
+    scene.fire("sourcedata", { tile: {}, sourceId: "dem" });
+    scene.fire("sourcedata", { tile: {}, sourceId: "dem" });
+    expect(show).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1000);
+    expect(show).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("end where a build has the bridge", () => {
+    const scene = setup();
+    const show = follow(scene);
+    const { answer } = scene.ask();
+    expect(answer.mock.calls[0][0]!.built).toBeDefined();
+    expect(answer.mock.calls[0][0]!.first).toBeUndefined();
+    scene.ids.push("b");
+    scene.fire("render");
+    expect(show).toHaveBeenLastCalledWith(undefined, expect.anything());
+  });
+
+  it("come in the middle of a build, which goes on unchanged", () => {
+    const whole = setup().ask().answer.mock.calls[0][0]!;
+    const steps: (() => void)[] = [];
+    const scene = setup(undefined, (go) => void steps.push(go));
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 10));
+    let clock = 0;
+    const { answer } = scene.ask();
+    steps.shift()!();
+    expect(answer).not.toHaveBeenCalled();
+    const show = follow(scene);
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ origin: whole.built!.origin }), expect.anything());
+    while (steps.length) steps.shift()!();
+    vi.restoreAllMocks();
+    const { built, first } = answer.mock.calls[0][0]!;
+    expect(new Uint8Array(built!.mesh)).toEqual(new Uint8Array(whole.built!.mesh));
+    expect(first).toBeUndefined();
   });
 });
 

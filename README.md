@@ -84,6 +84,8 @@ The file name of the bundled library carries its version, so a new release is a 
 
 Bridges, tunnels and aerial lifts are built from the tiles on the map, again and again while it moves. A Web Worker does that, so that the map stays smooth on phones as well. It is part of the bundle and starts from a `blob:` URL: a page with a Content Security Policy needs `worker-src blob:`, as MapLibre itself does for its own. Where there is no worker the control builds on the map's thread, with the same result.
 
+What takes long are piers, decks, portals and everything around them. The lines themselves (roads and tracks on bridges, the lines of tunnels, the cables of lifts) come first: as soon as a tile is there, the worker draws them at about their final height, ahead of any build, so that the road network has no gaps. The finished build replaces them in one go and may shift them a little.
+
 ## Methods
 
 | Method                           | Description                                                                                                                                    |

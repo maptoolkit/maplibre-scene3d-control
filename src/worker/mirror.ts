@@ -239,6 +239,6 @@ export class Mirror {
     for (const [, , dem] of view.terrain?.drawn ?? []) if (dem) named.add(dem.data);
     for (const [, dem] of view.terrain?.others ?? []) named.add(dem.data);
     for (const kept of [this.tiles, this.dems]) for (const id of kept.keys()) if (!named.has(id)) kept.delete(id);
-    this.map = new MirrorMap(view, this.tiles, this.dems, this.filters) as unknown as MaplibreMap;
+    this.map = new MirrorMap(view, new Map(this.tiles), this.dems, this.filters) as unknown as MaplibreMap;
   }
 }

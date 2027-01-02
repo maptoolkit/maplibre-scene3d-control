@@ -1,9 +1,9 @@
 import type { FilterSpecification } from "maplibre-gl";
-import { longKinds, ofKinds, typeOf, type Ground } from "../bridges/types";
+import { longKinds, ofKinds, typeOf, type Ground, type Point } from "../bridges/types";
 import type { Scope, TileOptions } from "../MeshLayer";
 import type { Steps } from "../mesh";
 import { RoadLayer, type Takeover } from "../RoadLayer";
-import { bendsOf, sidesOf } from "../styleLines";
+import { bendsOf, sidesOf, type Ribbon } from "../styleLines";
 import { joinCoarse } from "./coarse";
 import { buildTunnelMesh, TUNNEL_PARTS } from "./mesh";
 import { tunnelSteps, type Tunnel } from "./tunnels";
@@ -92,14 +92,7 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
     // The style keeps the lines of these kinds, but for those that are down here.
     this.takenTunnels = tunnels.filter(({ kind }) => isCoveredKind(kind)).map(({ stations }) => stations.map(({ x, y }) => scope.toMercator([x, y])));
     yield;
-    this.ribbons = tunnels.map((tunnel) => {
-      const zoom = Math.min(...tunnel.looks.map(({ tileZoom }) => tileZoom));
-      const isNear = zoom >= this.options.tileZoom;
-      const { stations, looks } = isNear ? tunnel : bendsOf(tunnel.stations, tunnel.looks, true);
-      const sides = sidesOf(stations);
-      const farther = isNear ? 0 : this.cellM(scope, zoom) * BELOW_CELLS;
-      return { points: stations.map(({ x, y, at, base, ground }, i) => ({ x, y, at, base, ground, side: sides[i], offset: 0 })), looks, farther };
-    });
+    this.ribbons = tunnels.map((tunnel) => this.ribbonOf(tunnel, scope));
     yield;
     this.courses = tunnels
       .filter(({ kind }) => !UNDER_STREETS.includes(kind))
@@ -129,6 +122,28 @@ export class TunnelLayer extends RoadLayer<TunnelPart, TunnelPiece> {
       ),
     };
     return buildTunnelMesh(this.options.models === false ? [] : tunnels);
+  }
+
+  private ribbonOf(tunnel: Tunnel, scope: Scope): Ribbon {
+    const zoom = Math.min(...tunnel.looks.map(({ tileZoom }) => tileZoom));
+    const isNear = zoom >= this.options.tileZoom;
+    const { stations, looks } = isNear ? tunnel : bendsOf(tunnel.stations, tunnel.looks, true);
+    const sides = sidesOf(stations);
+    const farther = isNear ? 0 : this.cellM(scope, zoom) * BELOW_CELLS;
+    return { points: stations.map(({ x, y, at, base, ground }, i) => ({ x, y, at, base, ground, side: sides[i], offset: 0 })), looks, farther };
+  }
+
+  /** The style draws the others until a build takes them over. */
+  protected firstPieces(scope: Scope) {
+    return this.pieces(scope).filter(({ kind }) => !isCoveredKind(kind));
+  }
+  protected *first(pieces: TunnelPiece[], ground: Ground, scope: Scope, heightAt: (p: Point) => number | undefined): Steps<Ribbon[]> {
+    const isFar = ({ tileZoom }: TunnelPiece) => tileZoom < this.options.tileZoom;
+    const joined = pieces.some(isFar) ? yield* joinCoarse(pieces, isFar, (zoom) => this.tileM(scope, zoom)) : pieces;
+    yield;
+    const recall = this.recall(scope);
+    const tunnels = yield* tunnelSteps(joined, ground, (kind, x, y) => heightAt([x, y]) ?? recall(kind, x, y));
+    return tunnels.map((tunnel) => this.ribbonOf(tunnel, scope));
   }
 
   /** The heights to remember of a tunnel, also between stations that are farther apart than the finer tiles look. */
