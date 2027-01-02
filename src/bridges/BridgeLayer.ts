@@ -4,13 +4,13 @@ import { areaOf } from "../area";
 import { overhangs } from "../groundLines";
 import { RoadLayer, type LabelOptions, type RoadsMade, type Takeover } from "../RoadLayer";
 import { meetings, onModel, type LandmarkOptions } from "../landmarks/decks";
-import { bendsOf, looksAlong, sidesOf, type Look } from "../styleLines";
+import { bendsOf, looksAlong, sidesOf, type Look, type Ribbon } from "../styleLines";
 import type { BridgeAreaColor } from "./deckColor";
 import { BRIDGE_PARTS, framesOf, type Course, type Spread } from "./frames";
 import type { Steps } from "../mesh";
 import { deckRibbon, meshSteps } from "./mesh";
 import { levelOf, type OutlinesAt } from "./groups";
-import { bridgeLineSteps } from "./lines";
+import { bridgeLineSteps, type BridgeLine } from "./lines";
 import { platformsBeside } from "./platforms";
 import { placeTowers, type KnownRun } from "./structures";
 import { bridgeSteps, familyOf, Grid, SNAP_M, type Bridge } from "./network";
@@ -200,6 +200,8 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
 
   /** Whether the map is close enough for bridges with decks and piers. Else they are only the style's lines at their height. */
   private near = true;
+  /** Whether the last build left ways to the decks of landmarks. */
+  private hasLandmarks = false;
 
   protected *build(pieces: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const decks = pieces.filter(({ bare }) => !bare);
@@ -231,18 +233,7 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     for (const { points } of this.ribbons)
       for (const { x, y, base, offset } of [points[0], points[points.length - 1]]) ends.add(x, y, { p: [x, y], height: base + offset / exaggeration });
     const deckAt = ([x, y]: Point) => ends.near(x, y).find(({ p }) => Math.hypot(p[0] - x, p[1] - y) < AT_DECK_M)?.height;
-    const recall = this.recall(scope);
-    const atDecks = pieces.map((piece): BridgePiece => {
-      const { points, cut, open } = piece;
-      const isAt = [points[0], points[points.length - 1]].map((p, i) => !!open?.[i] || (!!cut?.[i] && deckAt(p) !== undefined));
-      return { ...piece, open: isAt as [boolean, boolean] };
-    });
-    const lines = yield* bridgeLineSteps(
-      atDecks,
-      ground,
-      (kind, x, y) => deckAt([x, y]) ?? recall(kind, x, y),
-      (zoom) => this.tileM(scope, zoom),
-    );
+    const lines = yield* this.linesOf(pieces, ground, scope, deckAt);
     this.naming = {
       sort: "bridges",
       courses: lines.map(({ kind, stations, looks }) => ({
@@ -254,20 +245,15 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
       roads: [],
     };
     let made = 0;
-    for (const { kind, ramp, stations, looks, open } of lines) {
+    for (const line of lines) {
+      const { kind, ramp, stations, looks, open } = line;
       if (made > STEP_STATIONS) {
         made = 0;
         yield;
       }
       made += stations.length;
       const zoom = Math.min(...looks.map(({ tileZoom }) => tileZoom));
-      const bends = bendsOf(stations, looks);
-      const sides = sidesOf(bends.stations);
-      this.ribbons.push({
-        points: bends.stations.map(({ x, y, at, base }, i) => ({ x, y, at, base, side: sides[i], offset: 0 })),
-        looks: bends.looks,
-        farther: -ABOVE_CELLS * this.cellM(scope, zoom),
-      });
+      this.ribbons.push(this.ribbonOf(line, scope));
       const profile: BridgeProfile = BRIDGE_PROFILES[kind];
       this.courses.push({
         points: stations.map(({ x, y, base, ground }) => {
@@ -282,9 +268,50 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
     }
   }
 
+  /** The course of bridges without decks. `deckAt`: how high a deck is that ends at a point. */
+  private *linesOf(pieces: BridgePiece[], ground: Ground, scope: Scope, deckAt: (p: Point) => number | undefined): Steps<BridgeLine[]> {
+    const recall = this.recall(scope);
+    const atDecks = pieces.map((piece): BridgePiece => {
+      const { points, cut, open } = piece;
+      const isAt = [points[0], points[points.length - 1]].map((p, i) => !!open?.[i] || (!!cut?.[i] && deckAt(p) !== undefined));
+      return { ...piece, open: isAt as [boolean, boolean] };
+    });
+    return yield* bridgeLineSteps(
+      atDecks,
+      ground,
+      (kind, x, y) => deckAt([x, y]) ?? recall(kind, x, y),
+      (zoom) => this.tileM(scope, zoom),
+    );
+  }
+
+  private ribbonOf({ stations, looks }: BridgeLine, scope: Scope): Ribbon {
+    const zoom = Math.min(...looks.map(({ tileZoom }) => tileZoom));
+    const bends = bendsOf(stations, looks);
+    const sides = sidesOf(bends.stations);
+    return {
+      points: bends.stations.map(({ x, y, at, base }, i) => ({ x, y, at, base, side: sides[i], offset: 0 })),
+      looks: bends.looks,
+      farther: -ABOVE_CELLS * this.cellM(scope, zoom),
+    };
+  }
+
+  protected firstPieces(scope: Scope) {
+    return this.fromAfar(scope, false);
+  }
+  protected *first(pieces: BridgePiece[], ground: Ground, scope: Scope, heightAt: (p: Point) => number | undefined): Steps<Ribbon[]> {
+    // Without shadows where the deck that follows has none either.
+    const whole = scope.map.getZoom() >= this.options.tileZoom;
+    return (yield* this.linesOf(pieces, ground, scope, heightAt)).map((line) => ({ ...this.ribbonOf(line, scope), whole }));
+  }
+  /** The ways on landmarks are for another layer. */
+  protected draws(piece: BridgePiece) {
+    return !this.hasLandmarks || !onModel(piece);
+  }
+
   /** In steps: a city's bridges take long enough for the map to stutter. */
   private *buildDecks(all: BridgePiece[], ground: Ground, scope: Scope): Steps<Float32Array> {
     const { ways: lifted, rest } = this.lift(this.flagged, ground, scope);
+    this.hasLandmarks = lifted.length > 0;
     const ways = this.ways(scope, lifted.length ? rest : undefined);
     const pieces = lifted.length ? this.besideLandmarks(all, lifted, rest, scope) : all;
     yield;
@@ -378,14 +405,14 @@ export class BridgeLayer extends RoadLayer<BridgePart, BridgePiece> {
   private platforms: BridgePiece[] = [];
 
   /** The bridges that are only lines: all of them in tiles far enough from the camera, and on a map that shows a larger area. */
-  private fromAfar(scope: Scope): BridgePiece[] {
+  private fromAfar(scope: Scope, near = this.near): BridgePiece[] {
     const { kinds, tileZoom } = this.options;
     const long = longKinds(kinds);
     const cut = this.cutter(scope, long.length ? (ofKinds(long) as unknown as FilterSpecification) : undefined);
     return this.query(scope, bridgeFilter(kinds, tileZoom), undefined, true).flatMap((feature) => {
       const kind = kindOf(feature.properties, kinds);
       const look = this.lookOf(feature);
-      if (!kind || (this.near && hasDeck(kind, look.tileZoom, tileZoom))) return [];
+      if (!kind || (near && hasDeck(kind, look.tileZoom, tileZoom))) return [];
       return cut(feature).map((piece): BridgePiece => ({ ...piece, ...look, kind, bare: true, ramp: feature.properties?.ramp === 1 }));
     });
   }

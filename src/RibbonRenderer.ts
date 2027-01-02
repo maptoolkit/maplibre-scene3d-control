@@ -195,8 +195,31 @@ export class RibbonRenderer {
   constructor(
     private readonly gl: WebGL2RenderingContext,
     id: string,
+    /** Another one with the same program. */
+    private readonly shared?: RibbonRenderer,
   ) {
-    const program = (this.program = gl.createProgram()!);
+    this.program = shared?.program ?? this.link(id);
+    this.texture = gl.createTexture()!;
+    this.buffer = gl.createBuffer()!;
+    this.vao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    for (const [name, size, offset] of [
+      ["a_position", 4, 0],
+      ["a_line", 4, 4],
+      ["a_look", 4, 8],
+    ] as const) {
+      const location = gl.getAttribLocation(this.program, name);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, RIBBON_FLOATS * 4, offset * 4);
+    }
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  private link(id: string): WebGLProgram {
+    const { gl } = this;
+    const program = gl.createProgram()!;
     for (const [type, source] of [
       [gl.VERTEX_SHADER, VERTEX],
       [gl.FRAGMENT_SHADER, FRAGMENT],
@@ -209,22 +232,15 @@ export class RibbonRenderer {
     }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) console.error(`Scene3dControl: ${id} line shader`, gl.getProgramInfoLog(program));
-    this.texture = gl.createTexture()!;
-    this.buffer = gl.createBuffer()!;
-    this.vao = gl.createVertexArray()!;
-    gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    for (const [name, size, offset] of [
-      ["a_position", 4, 0],
-      ["a_line", 4, 4],
-      ["a_look", 4, 8],
-    ] as const) {
-      const location = gl.getAttribLocation(program, name);
-      gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, size, gl.FLOAT, false, RIBBON_FLOATS * 4, offset * 4);
-    }
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    return program;
+  }
+
+  /** Whether it has anything to draw. */
+  get isUsed() {
+    return this.count > 0;
+  }
+  clear() {
+    this.count = 0;
   }
 
   /** `boxes`: to draw only what is in view. */
@@ -312,7 +328,7 @@ export class RibbonRenderer {
 
   remove() {
     const { gl } = this;
-    gl.deleteProgram(this.program);
+    if (!this.shared) gl.deleteProgram(this.program);
     gl.deleteBuffer(this.buffer);
     gl.deleteVertexArray(this.vao);
     gl.deleteTexture(this.texture);

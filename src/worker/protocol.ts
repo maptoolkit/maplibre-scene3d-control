@@ -94,9 +94,18 @@ export interface BuildMessage {
   courses: boolean;
 }
 
+/** Asks for the lines of what the builds of a layer do not have; answered at once, also in the middle of a build. */
+export type FirstMessage = Omit<BuildMessage, "type"> & { type: "first" };
+
 /** `clear`: another scene; what comes after it bears its number. */
 export type ToWorker =
-  DataMessage | AddMessage | BuildMessage | { type: "remove"; id: string } | { type: "clear"; run: number } | { type: "far"; id: string; gift: FarGift };
+  | DataMessage
+  | AddMessage
+  | BuildMessage
+  | FirstMessage
+  | { type: "remove"; id: string }
+  | { type: "clear"; run: number }
+  | { type: "far"; id: string; gift: FarGift };
 
 /** What a build gives the map. */
 export interface Built {
@@ -110,11 +119,20 @@ export interface Built {
   flat: boolean;
 }
 
+/** The style's lines of what has no mesh yet. */
+export interface First {
+  ribbons: Float32Array;
+  ribbonBoxes: Float32Array;
+  origin: [number, number];
+}
+
 export interface DoneMessage {
   type: "done";
   id: string;
   /** Missing when nothing has changed. */
   built?: Built;
+  /** What is not in `built`. */
+  first?: First;
   /** What the layer itself notes of a build; also without one, if it was not asked for before. */
   made?: unknown;
   /** How long it took (ms). */
@@ -125,8 +143,13 @@ export interface DoneMessage {
   error?: string;
 }
 
+export interface FirstDoneMessage extends Pick<DoneMessage, "id" | "first" | "lines" | "rows"> {
+  type: "first";
+}
+
 export type FromWorker = (
   | DoneMessage
+  | FirstDoneMessage
   | { type: "ground"; cut: GroundCut }
   | { type: "labels"; labels: DeckLabels }
   | { type: "names"; cut?: GroundCut; labels?: DeckLabels }

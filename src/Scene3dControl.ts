@@ -1302,6 +1302,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     this.building = true; // a new filter fires styledata
     try {
       this.replacedLines = [];
+      // To check a filter MapLibre writes out the whole style: once for what is added, the layer's own is in the style already.
+      const checked = new Set<string>();
       for (const layer of map.getStyle().layers) {
         if (!["line", "symbol", "fill"].includes(layer.type) || layer.id.startsWith(this.options.idPrefix)) continue;
         const without = this.notIn3D(layer as SourceLayerSpecification);
@@ -1315,7 +1317,9 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
           }
           const key = `filter|${id}|`;
           if (!this.adjusted.has(key)) this.adjusted.set(key, { id, kind: "filter", property: "", value: filter });
-          map.setFilter(id, ["all", ...(filter ? [filter] : []), without] as unknown as FilterSpecification);
+          const added = JSON.stringify(without);
+          map.setFilter(id, ["all", ...(filter ? [filter] : []), without] as unknown as FilterSpecification, { validate: !checked.has(added) });
+          if (this.leavesOut(id, without)) checked.add(added);
         }
         this.replacedLines.push({ id, without });
       }
