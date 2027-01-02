@@ -1,5 +1,15 @@
 # @maptoolkit/maplibre-scene3d-control
 
+## 0.21.0
+
+### Minor Changes
+
+- e185677: Long tunnels no longer jump while the map moves and loads: one with its ends out of view is followed to them in a few coarse tiles beyond the view, instead of lying below the lowest ground that happens to have loaded. A crossover or ramp that ends at another tunnel lies at its height, not on the ground above. Names and shields move onto their lines while tiles still load, no longer only after the last one. New: `whenIdle()` resolves once all of that is on the map, for pictures and recordings.
+
+### Patch Changes
+
+- 671cd71: Draw the roads and tracks on bridges, the lines of tunnels and the cables of lifts as soon as their tile is there, ahead of piers, decks and portals, so that the road network has no gaps while the map moves. A result of the worker that the map no longer matches is asked for again instead of being dropped.
+
 ## 0.20.1
 
 ### Patch Changes
