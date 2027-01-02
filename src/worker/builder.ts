@@ -5,6 +5,7 @@ import { LiftLayer } from "../lifts/LiftLayer";
 import type { MeshLayer, Piece } from "../MeshLayer";
 import { Takeover } from "../RoadLayer";
 import { StyleLines } from "../styleLines";
+import type { FarWant } from "../tunnels/far";
 import { TunnelLayer } from "../tunnels/TunnelLayer";
 import { Mirror } from "./mirror";
 import type { AddMessage, BuildMessage, FromWorker, ToWorker } from "./protocol";
@@ -46,12 +47,18 @@ export class Builder {
     if (message.type === "view") this.mirror.take(message);
     else if (message.type === "add") this.add(message);
     else if (message.type === "remove") this.layers.delete(message.id);
+    else if (message.type === "far") this.give(message);
     else if (message.type === "clear") {
       this.run = message.run;
       this.layers.clear();
       this.takeover = this.newTakeover();
       this.names.clear();
     } else this.build(message);
+  }
+
+  private give({ id, gift }: Extract<ToWorker, { type: "far" }>) {
+    const layer = this.layers.get(id)?.layer as unknown as TunnelLayer | undefined;
+    if (layer?.far?.give(gift)) this.post({ type: "far", id, wants: [] });
   }
 
   private namesOf(labelLayer: string) {
@@ -69,6 +76,7 @@ export class Builder {
       takeover: takeover ? this.takeover : undefined,
       onLabels: labels ? (labels: Extract<FromWorker, { type: "labels" }>["labels"]) => this.post({ type: "labels", labels }) : undefined,
       names: names === undefined ? undefined : this.namesOf(names),
+      loadFar: kind === "tunnels" ? (wants: FarWant[]) => this.post({ type: "far", id, wants }) : undefined,
       landmarks: landmarks && { source: landmarks, shown: () => !!known.asked?.shown, decks: () => known.asked?.decks },
     } as never;
     known.layer = (kind === "bridges"
@@ -109,8 +117,12 @@ export class Builder {
       );
       isDone = true;
       rest();
+      this.post({ type: "rested", id });
     } catch (error) {
-      if (isDone) return console.error(error);
+      if (isDone) {
+        this.post({ type: "rested", id });
+        return console.error(error);
+      }
       this.post({ type: "done", id, took: 0, rows: [], error: String((error as Error)?.stack ?? error) });
     }
   }

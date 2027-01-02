@@ -2,6 +2,7 @@ import type { LineLayerSpecification } from "maplibre-gl";
 import type { GroundCut } from "../groundLines";
 import type { DeckLabels } from "../bridges/labels";
 import type { Look } from "../styleLines";
+import type { FarGift, FarWant } from "../tunnels/far";
 
 /** The kinds of layer the worker can build. */
 export type BuildKind = "bridges" | "tunnels" | "lifts" | "landmarks";
@@ -94,7 +95,8 @@ export interface BuildMessage {
 }
 
 /** `clear`: another scene; what comes after it bears its number. */
-export type ToWorker = DataMessage | AddMessage | BuildMessage | { type: "remove"; id: string } | { type: "clear"; run: number };
+export type ToWorker =
+  DataMessage | AddMessage | BuildMessage | { type: "remove"; id: string } | { type: "clear"; run: number } | { type: "far"; id: string; gift: FarGift };
 
 /** What a build gives the map. */
 export interface Built {
@@ -124,5 +126,12 @@ export interface DoneMessage {
 }
 
 export type FromWorker = (
-  DoneMessage | { type: "ground"; cut: GroundCut } | { type: "labels"; labels: DeckLabels } | { type: "names"; cut?: GroundCut; labels?: DeckLabels }
+  | DoneMessage
+  | { type: "ground"; cut: GroundCut }
+  | { type: "labels"; labels: DeckLabels }
+  | { type: "names"; cut?: GroundCut; labels?: DeckLabels }
+  /** All of a build is done, also what the mesh did not wait for. */
+  | { type: "rested"; id: string }
+  /** Tiles beyond the view that a layer asks for. */
+  | { type: "far"; id: string; wants: FarWant[] }
 ) & { run: number };

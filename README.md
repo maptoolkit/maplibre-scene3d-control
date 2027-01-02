@@ -86,13 +86,26 @@ Bridges, tunnels and aerial lifts are built from the tiles on the map, again and
 
 ## Methods
 
-| Method                           | Description                                                                                                                                    |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setScene(scene)`                | Show another scene: a manifest, its URL, `null` for none, or `undefined` to go back to the style's own. The same scene again keeps the layers. |
-| `getScene()`                     | The scene shown now, or `null`.                                                                                                                |
-| `setEnabled(on)` / `isEnabled()` | Switch the scene on or off.                                                                                                                    |
-| `getLayers()`                    | The maplibre-3d-layers layers on the map, e.g. to drive them frame by frame.                                                                   |
-| `loadLibrary()` / `getLibrary()` | Load the 3D library now instead of at `minzoom`; the loaded library.                                                                           |
+| Method                           | Description                                                                                                                                         |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setScene(scene)`                | Show another scene: a manifest, its URL, `null` for none, or `undefined` to go back to the style's own. The same scene again keeps the layers.      |
+| `getScene()`                     | The scene shown now, or `null`.                                                                                                                     |
+| `setEnabled(on)` / `isEnabled()` | Switch the scene on or off.                                                                                                                         |
+| `getLayers()`                    | The maplibre-3d-layers layers on the map, e.g. to drive them frame by frame.                                                                        |
+| `whenIdle()`                     | A promise that resolves once all that the control draws for the map as it is now is on it, see [Pictures and recordings](#pictures-and-recordings). |
+| `loadLibrary()` / `getLibrary()` | Load the 3D library now instead of at `minzoom`; the loaded library.                                                                                |
+
+### Pictures and recordings
+
+Bridges, tunnels and lifts, and the names on them, follow a while after the map has moved or a tile has loaded. MapLibre's `idle` does not wait for them. Whoever takes a picture or records the map frame by frame waits for `whenIdle()` after every step, then lets the map render once more:
+
+```js
+map.jumpTo(camera);
+await control.whenIdle();
+map.redraw();
+```
+
+It covers the tiles of the sources the control reads, every rebuild, the tiles beyond the view in which a [tunnel](#tunnels-tunnels_3d) is followed to its ends, and the names, shields and arrows. It does not wait for the rest of the style; that is what `idle` is for.
 
 ## Events
 
@@ -198,7 +211,7 @@ bridges_3d: {
 - **Routes and cycle lanes** that the style draws along a way go over its bridge with it, and only over that one: they are properties of the way in the tiles (`walking_network`, `cycling_network`, `bicycle`), so a route that passes below stays on the ground. Where they are wider than the road, its deck is as wide as they are. Lines from other sources stay on the ground, unless the app marks them: see [Lines of the app on bridges](#lines-of-the-app-on-bridges).
 - **From afar**, below map zoom 14 (`tile_zoom`) and in the coarser tiles in the distance of a tilted map, a bridge is only the style's own lines: straight from one end to the other, at least 7 m above the terrain between them, without deck, piers and parapets. That goes for motorways, trunk, primary, secondary and tertiary roads and railways; bridges of other ways stay on the ground there. In a tilted map from zoom 14 on, motorways, trunk and primary roads and railways have their deck in tiles of zoom 13, too. Below zoom 12 the tiles mark only bridges at least 4 px long, so shorter ones stay on the ground. Arrows, names and shields [go with the lines](#names-and-shields-off-the-ground).
 - **The style's lines** of the same source layer leave out the bridges drawn in 3D, by a filter on top of their own, only while the map has terrain (expression filters only). So do fills of the bridges' outlines (`type: "bridge"`), which would stay behind on the ground.
-- The control reads the tiles MapLibre has loaded and requests none itself. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck at the clearance it would need, until the map has shown them once: a high bridge over a wide strait looks lower from there than it is.
+- The control reads the tiles MapLibre has loaded and requests none for a bridge. Zoomed in on the middle of a long bridge whose ends have not been in view yet, it therefore does not know their height and draws the deck at the clearance it would need, until the map has shown them once: a high bridge over a wide strait looks lower from there than it is.
 - **Piers** keep off the roads, railways and lower decks under a bridge: they move along it to the nearest free place, or are left out where the span allows. Where neither works the pier stands on the road, and the arches of a viaduct do not look at what is below.
 
 ### Roads on landmarks
@@ -254,7 +267,7 @@ tunnels_3d: {
 
 - **Kinds** are those of the bridges, by the features with `crossing: "tunnel"`.
 - **Paths, stairs and service roads** (`path`, `steps`, `service`) run through the ground where the terrain rises more than 3 m over them: a cycleway through a mountain, a subway below the bank of a railway. The others keep the style's lines on the ground. In a city that is nearly all of them, short passages under level streets and through buildings, with nothing to run through. So do corridors inside buildings (`indoor`) and the lanes of a car park (`service: "parking_aisle"`). A passage of a station or a gallery that ends at another tunnel goes on level there.
-- **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A tunnel whose other end has not been in view goes on level. Where MapLibre leaves out a tile because its ground is out of view, a tunnel goes on below it to where it comes into view again.
+- **Heights** mirror those of the bridges: at the portals on the terrain, straight in between, and lower only where the ground would not cover the tunnel (7 m for each `layer` below 0). A long tunnel with an end out of view is followed to it beyond the view, in tiles of zoom 12 of the style's source and of zoom 11 of the terrain (a few hundred kB, once for a tunnel, requested as the map would, `transformRequest` included), so that its height does not depend on which tiles have loaded. That holds for motorways, trunk, primary, secondary and tertiary roads and railways in tiles from zoom 12 on; the others go on level, and so does one whose end is not to be had there. A crossover or a ramp that ends at another tunnel lies at the height of that one. Where MapLibre leaves out a tile because its ground is out of view, a tunnel goes on below it to where it comes into view again.
 - **From afar** the tunnels of motorways, trunk, primary, secondary and tertiary roads and railways run below the terrain at every zoom at which the style draws them, without portals in tiles below zoom 14 (`tile_zoom`). Below zoom 12 the tiles mark only tunnels at least 4 px long, so shorter ones stay on the ground.
 - **Portals** stand only where a road or track continues, on the ground or on a bridge that ends right there, and the ground covers the tunnel within 40 m. Where several bridges meet at the mouth there is none, their decks may be higher. An underpass or a metro line under a flat city has none. Nor has one where a street crosses above before the ground covers it.
 - **Lines**: every `line` layer of the style on the same source layer that draws the tunnel, with its colour, width, gap, blur, offset and dashes at every zoom. `line-pattern` and `line-gradient` are not drawn. Deep below the ground the lines are as wide on the screen as the style draws them on the ground, however close the map gets.

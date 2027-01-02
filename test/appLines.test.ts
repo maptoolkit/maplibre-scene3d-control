@@ -74,7 +74,7 @@ function setup({
     getZoom: () => 16,
     getTerrain: () => ({ source: "dem", exaggeration: 1 }),
     triggerRepaint: () => {},
-    on: (_: string, f: (e: unknown) => void) => void listeners.add(f),
+    on: (type: string, f: (e: unknown) => void) => void (type === "sourcedata" && listeners.add(f)),
     off: (_: string, f: (e: unknown) => void) => void listeners.delete(f),
   };
   const lines = new AppLines({

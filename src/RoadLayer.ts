@@ -151,7 +151,7 @@ export abstract class RoadLayer<Part extends string, P extends Piece> extends Me
 
   /** Those whose ends are all in view keep their height when the map moves on. */
   protected remember(scope: Scope, all: { kind: BridgeKind; settled: boolean; stations: { x: number; y: number; base: number }[] }[]) {
-    if (this.heights.size > MEMORY_MAX) this.heights.clear();
+    if (this.heights.size > MEMORY_MAX) this.forget();
     // Not from coarse terrain or half of an interchange while tiles still load.
     if (scope.loaded)
       for (const { kind, settled, stations } of all) if (settled) for (const s of stations) this.heights.set(`${kind}${this.place(scope, s.x, s.y)}`, s.base);

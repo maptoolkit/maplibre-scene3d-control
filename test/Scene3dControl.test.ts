@@ -799,6 +799,27 @@ describe("Scene3dControl", () => {
       expect(map.ids()).toContain("route");
     });
 
+    it("tells once all that is due has been built for tiles that have loaded", async () => {
+      const { map, control } = setup();
+      let loaded = false;
+      Object.assign(map, { isSourceLoaded: () => loaded, areTilesLoaded: () => loaded, isMoving: () => false });
+      const layer = map.getLayer("scene3d-bridges_3d") as unknown as { update: () => void; builds: number };
+      // The first look at the map builds something, the next one finds nothing new.
+      const update = vi.spyOn(layer, "update").mockImplementation(() => void (layer.builds ||= 1));
+      const done = vi.fn();
+      const idle = control.whenIdle().then(done);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(update).not.toHaveBeenCalled();
+      loaded = true;
+      await idle;
+      expect(update).toHaveBeenCalledTimes(2);
+      // Nor does it wait for ever for a map that is gone.
+      loaded = false;
+      const gone = control.whenIdle();
+      control.onRemove();
+      await gone;
+    });
+
     it("lets the layer of the tunnels draw what the app marks in there", () => {
       const { map } = setup({ ...SCENE_WITH_BRIDGES, tunnels_3d: { types: ["motorway"] } } as never);
       const drawBuried = () => (map.getLayer("scene3d-tunnels_3d") as unknown as { drawBuried?: () => void }).drawBuried;
