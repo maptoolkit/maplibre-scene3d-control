@@ -18,6 +18,7 @@ import BuildWorker from "./worker/worker?worker&inline";
 import { AppLines, hasAppLines } from "./appLines/AppLines";
 import { BridgeLayer } from "./bridges/BridgeLayer";
 import { TunnelLayer } from "./tunnels/TunnelLayer";
+import type { FarGift, FarWant } from "./tunnels/far";
 import { isCoveredKind, TUNNEL_KINDS, tunnelFilter, type TunnelKind, type TunnelPart } from "./tunnels/types";
 import { LandmarkLayer } from "./landmarks/LandmarkLayer";
 import { DECK_LAYER, MODEL_ZOOM, ON_LANDMARK, type LandmarkOptions } from "./landmarks/decks";
@@ -27,12 +28,16 @@ import { BLOCKER, LABEL_HEIGHT, LABEL_KIND, LABEL_SOURCE, LABEL_ZOOM, SPACING_PX
 import { GroundLines, type GroundCut } from "./groundLines";
 import { canLiftSymbols, LineLabels } from "./lineLabels";
 import { Names, NAME_ZOOMS } from "./names";
+import { loadFar } from "./farTiles";
 import { keepTextures } from "./groundTextures";
 import { Takeover } from "./RoadLayer";
 import { StyleLines } from "./styleLines";
 import { BridgeAreaColor } from "./bridges/deckColor";
-import { plain, RemoteBuilds } from "./worker/client";
+import { plain, RemoteBuilds, type RemoteLayer } from "./worker/client";
 import { BRIDGE_PROFILES, bridgeAreaFilter, bridgeFilter, farZoom, type BridgeColors, type BridgeKind } from "./bridges/types";
+
+/** How often (ms) `whenIdle` looks. */
+const POLL_MS = 10;
 
 /** Root metadata key under which a Maptoolkit style carries its 3D scene. */
 export const SCENE3D_METADATA_KEY = "maptoolkit:scene3d";
@@ -554,6 +559,53 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
     return [...this.custom];
   }
 
+  /**
+   * Resolves once everything the control draws for the map as it is now is on it: buildings and models, bridges, tunnels,
+   * lifts, and the names and shields on them. They are built a while after the map has moved or loaded a tile; whoever
+   * takes a picture or records the map frame by frame waits for this and then lets the map render once more.
+   */
+  async whenIdle(): Promise<void> {
+    for (let before = -1; ;) {
+      await this.until(() => this.hasTiles());
+      const layers = this.terrainLayers.map(({ layer }) => layer);
+      const builds = () => layers.reduce((sum, layer) => sum + layer.builds, 0);
+      for (const layer of layers) layer.update();
+      await this.until(() => {
+        // Nobody else waits for the pause between two builds.
+        for (const layer of layers) if (layer.isDue) layer.update();
+        return layers.every((layer) => layer.isIdle) && (!this.remote || this.remote.isIdle);
+      });
+      await this.until(() => this.hasSymbols());
+      await Promise.all(this.custom.map((layer) => (layer as { whenIdle?: () => Promise<void> }).whenIdle?.()));
+      if (!this.map) return;
+      // What came in the meantime may ask for more.
+      const now = builds();
+      if (now === before && this.hasTiles() && this.hasSymbols()) return;
+      before = now;
+    }
+  }
+
+  private async until(isDone: () => boolean) {
+    while (this.map && !isDone()) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+
+  /** Whether the tiles that the layers on the terrain are built from have loaded. */
+  private hasTiles() {
+    const map = this.map!;
+    const terrain = map.getTerrain()?.source;
+    const sources = new Set([...this.terrainLayers.map(({ source }) => source), ...(terrain ? [terrain] : [])]);
+    return [...sources].every((id) => !map.getSource(id) || map.isSourceLoaded(id));
+  }
+
+  /** Whether the names, and what the ground keeps of its lines, are on the map as the last builds left them. */
+  private hasSymbols() {
+    const map = this.map!;
+    return (
+      [this.groundLines, this.groundNames, this.lineLabels].every((part) => part?.isIdle !== false) &&
+      (!map.getSource(this.labelSourceId()) || map.isSourceLoaded(this.labelSourceId()))
+    );
+  }
+
   /** The 3D library, once loaded. */
   getLibrary(): Scene3dLibrary | undefined {
     return this.lib;
@@ -896,8 +948,12 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       // Below everything that stands on the ground, or the lines would shine through houses and trees as well.
       const position = tunnels_3d.position ?? (scene.gltf?.[0]?.position || scene.building_3d?.position || scene.building_extruded?.position);
       this.addTerrainLayer(position, options, "tunnels", this.tunnelFilter(scene), () => {
-        return new TunnelLayer(
+        const layer: TunnelLayer = new TunnelLayer(
           this.remoteFor("tunnels", {
+            loadFar: (wants: FarWant[], give: (gift: FarGift) => void = (gift) => layer.give(gift)) => {
+              for (const want of wants) void loadFar(this.map!, want).then(give);
+            },
+            onFar: () => layer.update(),
             id: `${prefix}tunnels_3d`,
             ...options,
             lines: this.linesOf(options),
@@ -908,6 +964,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
             colors,
           }),
         );
+        return layer;
       });
     }
     if (bridges_3d) {
@@ -950,7 +1007,7 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
   /** The options of a layer that has its mesh built by the worker, if there is one. */
   private remoteFor<T extends { id: string; takeover?: Takeover; onLabels?: unknown; landmarks?: LandmarkOptions; names?: Names }>(
     kind: BuildKind,
-    options: T,
+    options: T & Pick<RemoteLayer, "loadFar" | "onFar">,
   ): T & { remote?: Remote } {
     const { remote } = this;
     if (!remote) return options;
@@ -959,6 +1016,8 @@ export class Scene3dControl extends Evented<Scene3dControlEventType> implements 
       message: { kind, options: plain(options), takeover: !!takeover, labels: !!onLabels, names: names?.labelLayer, landmarks: landmarks?.source },
       shown: landmarks?.shown,
       decks: landmarks?.decks,
+      loadFar: options.loadFar,
+      onFar: options.onFar,
     });
     return { ...options, remote };
   }

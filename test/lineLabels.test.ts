@@ -150,6 +150,7 @@ describe("blendProjection", () => {
 describe("LineLabels", () => {
   function setup() {
     let layers: { id: string; [k: string]: unknown }[] = [{ id: "names" }, { id: "shields" }, { id: "peaks" }];
+    const listeners = new Set<(e: unknown) => void>();
     const sources = new Map<string, { data: unknown; setData: (d: unknown) => void }>();
     const map = {
       ...inner().map,
@@ -163,6 +164,9 @@ describe("LineLabels", () => {
         sources.set(id, added);
       },
       removeSource: (id: string) => void sources.delete(id),
+      isSourceLoaded: () => true,
+      on: (type: string, f: (e: unknown) => void) => void (type === "sourcedata" && listeners.add(f)),
+      off: (_: string, f: (e: unknown) => void) => void listeners.delete(f),
     } as unknown as MaplibreMap;
     const style = [
       {
@@ -192,17 +196,19 @@ describe("LineLabels", () => {
       order: () => layers.map(({ id }) => id),
       layers: () => layers,
       sources,
+      loaded: () => [...listeners].forEach((f) => f({ sourceId: "scene3d-line_labels", sourceDataType: "content" })),
     };
   }
   const of = (sort: string, properties: object) =>
     line([[0, 0, 5]], { ...properties, [NAME_SORT]: sort, [NAME_LAYER]: "road_label", [NAME_FROM]: 1, [NAME_TO]: 9, [LABEL_KIND]: "name", [LABEL_HEIGHT]: 5 });
 
   it("copies the layers that draw any of them, each right above its own, and takes them back", () => {
-    const { labels, order, layers, sources } = setup();
+    const { labels, order, layers, sources, loaded } = setup();
     labels.set(labelsOf());
     expect(sources.size).toBe(0);
     labels.set(labelsOf(of("tunnels", { name: "T" })));
     expect(order()).toEqual(["names", "scene3d-line_labels:tunnels:names", "shields", "peaks"]);
+    loaded();
     labels.set(labelsOf(of("bridges", { ref: "A1" }), of("tunnels", { ref: "A1" })));
     expect(order()).toHaveLength(6);
     expect(labels.intact).toBe(true);
@@ -214,5 +220,18 @@ describe("LineLabels", () => {
     labels.stop();
     expect(order()).toEqual(["names", "shields", "peaks"]);
     expect(sources.size).toBe(0);
+  });
+
+  it("shows the symbols on their way before it takes those that have come since", () => {
+    const { labels, sources, loaded } = setup();
+    const data = () => (sources.get("scene3d-line_labels") as { data: { features: { properties: { name: string } }[] } }).data.features[0].properties.name;
+    for (const name of ["A", "B", "C"]) labels.set(labelsOf(of("tunnels", { name })));
+    expect(data()).toBe("A");
+    expect(labels.isIdle).toBe(false);
+    loaded();
+    expect(data()).toBe("C");
+    expect(labels.isIdle).toBe(false);
+    loaded();
+    expect(labels.isIdle).toBe(true);
   });
 });

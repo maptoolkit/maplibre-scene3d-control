@@ -2,6 +2,7 @@ import { SIGHT } from "../bridges/approaches";
 import { closest, crossing, familyOf, Grid, SNAP_M, tightOver, type Recall } from "../bridges/network";
 import type { BridgeKind, Ground, Point, Road } from "../bridges/types";
 import { finish, type Steps } from "../mesh";
+import { directionOf, EXTENT, meetAtEdge } from "./coarse";
 import { isCoveredKind, PORTAL_HEIGHTS, widthOf, type TunnelKind, type TunnelNode, type TunnelPiece } from "./types";
 
 /** Distance (m) between two stations along a tunnel from tiles of this zoom on. In a coarser one the terrain has less detail, too. */
@@ -41,6 +42,8 @@ const LONG_M = 150;
 /** A network is one if so much of its length is below a rise: the passages of a station reach below a bank here and there. */
 const UNDER_SHARE = 0.3;
 const CELL_M = 24;
+/** What the coordinates of a tile can tell at the equator (m), divided by 2 ** zoom. */
+const UNIT_M = 40075016.686 / EXTENT;
 /**
  * A tile whose ground is out of view does not load, although a deep tunnel below it may be in view. Two ends that lie this
  * close (m) across it and point at each other within these angles (rad), the second one off a common arc, are one tunnel.
@@ -117,6 +120,52 @@ function arc(a: Point, leaving: number, b: Point, arriving: number): Point[] {
   });
 }
 
+/**
+ * Where a tunnel ends at the middle of another one, as a crossover between two tracks or a ramp does, that one is cut: it
+ * is a fork then, and no end on the ground.
+ */
+function forked(pieces: TunnelPiece[]): TunnelPiece[] {
+  const canFork = ({ kind }: TunnelPiece) => !isCoveredKind(kind);
+  const ends = new Grid<{ p: Point; piece: TunnelPiece }>(CELL_M);
+  for (const piece of pieces) {
+    if (!canFork(piece)) continue;
+    const { points, open, nodes } = piece;
+    for (const end of [0, 1]) {
+      const p = points[end && points.length - 1];
+      if (!open?.[end] && !nodes?.[end]) ends.add(...p, { p, piece });
+    }
+  }
+  return pieces.flatMap((piece) => {
+    if (!canFork(piece)) return [piece];
+    const { points, cut, open, nodes } = piece;
+    const first = points[0];
+    const last = points[points.length - 1];
+    const forks: { i: number; p: Point; along: number }[] = [];
+    for (let i = 1; i < points.length; i++) {
+      const [a, b] = [points[i - 1], points[i]];
+      const n = Math.max(1, Math.ceil(distance(a, b) / CELL_M));
+      for (let k = 0.5; k < n; k++)
+        for (const { p, piece: other } of ends.near(a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n)) {
+          if (other === piece || groupOf(other.kind) !== groupOf(piece.kind) || closest(p, a, b).d >= SNAP_M) continue;
+          if (distance(p, first) < SNAP_M || distance(p, last) < SNAP_M || forks.some((f) => distance(f.p, p) < SNAP_M)) continue;
+          forks.push({ i, p, along: distance(a, p) });
+        }
+    }
+    if (!forks.length) return [piece];
+    forks.sort((a, b) => a.i - b.i || a.along - b.along);
+    return [...forks, undefined].map((to, k) => {
+      const from = forks[k - 1];
+      return {
+        ...piece,
+        points: [...(from ? [from.p] : []), ...points.slice(from?.i ?? 0, to?.i), ...(to ? [to.p] : [])],
+        cut: cut && [!from && cut[0], !to && cut[1]],
+        open: open && [!from && open[0], !to && open[1]],
+        nodes: nodes && [from ? undefined : nodes[0], to ? undefined : nodes[1]],
+      };
+    });
+  });
+}
+
 /** The pieces of the tiles as whole lines between their ends and forks. */
 function join(pieces: TunnelPiece[]) {
   const nodes: { point: Point; family: string; lines: Set<number>; open: boolean; apart?: boolean }[] = [];
@@ -133,7 +182,7 @@ function join(pieces: TunnelPiece[]) {
     return nodes.length - 1;
   };
   const lines: (Line | undefined)[] = [];
-  for (const piece of pieces) {
+  for (const piece of forked(pieces)) {
     const { points, kind, ramp, open, nodes: places } = piece;
     const ends = [nodeAt(points[0], groupOf(kind), places?.[0]), nodeAt(points[points.length - 1], groupOf(kind), places?.[1])] as [number, number];
     if (ends[0] === ends[1]) continue;
@@ -142,6 +191,30 @@ function join(pieces: TunnelPiece[]) {
       nodes[n].open ||= !!open?.[i];
     });
     lines.push({ points, pieces: points.slice(1).map(() => piece), kind, ramp, nodes: ends });
+  }
+  // Where tiles of two zooms meet, each has rounded the line on its own.
+  const torn = nodes.flatMap(({ lines: at, open, point }, n) => {
+    if (open || at.size !== 1) return [];
+    const { points, pieces: of, kind, ramp, nodes: ends } = lines[[...at][0]]!;
+    const end = ends[1] === n;
+    const piece = of[end ? of.length - 1 : 0];
+    if (!piece.cut?.[end ? 1 : 0] || piece.nodes?.[end ? 1 : 0]) return [];
+    return [{ n, point, piece, kind, ramp, dir: directionOf(...((end ? points.slice(-2) : [points[1], points[0]]) as [Point, Point])) }];
+  });
+  const seams = torn.flatMap((a, i) =>
+    torn.slice(i + 1).flatMap((b) => {
+      if (a.kind !== b.kind || a.ramp !== b.ramp || a.piece.tileZoom === b.piece.tileZoom) return [];
+      return meetAtEdge(a, b, UNIT_M / 2 ** Math.min(a.piece.tileZoom, b.piece.tileZoom)) ? [{ a, b, d: distance(a.point, b.point) }] : [];
+    }),
+  );
+  const sewn = new Set<number>();
+  for (const { a, b } of seams.sort((p, q) => p.d - q.d)) {
+    if (sewn.has(a.n) || sewn.has(b.n)) continue;
+    for (const { n } of [a, b]) {
+      sewn.add(n);
+      nodes[n].lines.add(lines.length);
+    }
+    lines.push({ points: [a.point, b.point], pieces: [a.piece], kind: a.kind, ramp: a.ramp, nodes: [a.n, b.n] });
   }
   // Across a tile that has not loaded.
   const loose = nodes.flatMap(({ lines: at, open, point }, n) => {
@@ -175,6 +248,8 @@ function join(pieces: TunnelPiece[]) {
     const [a, b] = [lines[i]!, lines[j]!];
     const [from, to] = [a, b].map((l) => l.nodes[l.nodes[0] === n ? 1 : 0]);
     if (a.kind !== b.kind || a.ramp !== b.ramp || from === to || node.apart) return;
+    // Side by side at the edge of what has loaded each goes on for itself.
+    if (node.open && Math.abs(turnOf(...([a, b].map((l) => headingOf(l.points, l.nodes[1] === n)) as [number, number]))) < Math.PI / 2) return;
     const turned = (l: Line, turn: boolean) => (turn ? { points: [...l.points].reverse(), pieces: [...l.pieces].reverse() } : l);
     const [head, tail] = [turned(a, a.nodes[0] === n), turned(b, b.nodes[1] === n)];
     lines[i] = { ...a, points: [...head.points, ...tail.points.slice(1)], pieces: [...head.pieces, ...tail.pieces], nodes: [from, to] };
@@ -384,7 +459,7 @@ export function* tunnelSteps(
   const kindAt = new Map<number, TunnelKind>();
   for (const { nodes, kind } of lines) for (const n of nodes) kindAt.set(n, kind);
   const given = nodes.map(({ point, open, lines }, n) => {
-    if (lines.size !== 1) return undefined;
+    if (lines.size !== 1 && !open) return undefined;
     return open || within.has(n) ? recall(kindAt.get(n)!, ...point) : ground(...point);
   });
 
@@ -433,7 +508,7 @@ export function* tunnelSteps(
       return low > HIGHEST ? low - UNKNOWN : low;
     };
     const level = known.length ? known.reduce((sum, n) => sum + given[n]!, 0) / known.length : lowest();
-    for (const n of members) settled[n] = known.length > 0 && free.every((f) => links[f].length > 1);
+    for (const n of members) settled[n] = known.length > 0 && free.every((f) => links[f].length > 1 && !nodes[f].open);
     for (const n of free) heights[n] = Math.min(level, ceiling[n]);
     if (known.length)
       for (let round = 0, change = 1; round < 500 && change > 0.01; round++) {

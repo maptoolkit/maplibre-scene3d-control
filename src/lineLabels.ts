@@ -1,5 +1,6 @@
 import type { GeoJSONSource, Map as MaplibreMap, SymbolLayerSpecification } from "maplibre-gl";
 import { MercatorCoordinate } from "./mercator";
+import { onceLoaded } from "./groundLines";
 import { LABEL_HEIGHT, LABEL_KIND, type DeckLabels } from "./bridges/labels";
 import { NAME_FIRST, NAME_FROM, NAME_LAYER, NAME_SORT, NAME_TO, type NameSort } from "./names";
 
@@ -297,7 +298,11 @@ export class LineLabels {
   /** The copies on the map. */
   private readonly copies = new Map<string, NameSort>();
   private heights = new LineHeights(this.labels);
+  private hasHeights = false;
   private readonly undo: () => void;
+  /** Stops waiting for the symbols that are on their way, and whether others have come since. */
+  private waiting?: () => void;
+  private late = false;
 
   constructor(
     private readonly map: MaplibreMap,
@@ -316,6 +321,11 @@ export class LineLabels {
     return `${this.prefix}line_labels`;
   }
 
+  /** Whether the last symbols are on the map. */
+  get isIdle(): boolean {
+    return !this.waiting;
+  }
+
   /** Whether all that was added is still there: a new style takes it away. */
   get intact(): boolean {
     return [...this.copies.keys()].every((id) => this.map.getLayer(id));
@@ -323,7 +333,6 @@ export class LineLabels {
 
   set(labels: DeckLabels) {
     this.labels = labels;
-    this.heights = new LineHeights(labels);
     this.apply();
   }
 
@@ -331,6 +340,22 @@ export class LineLabels {
     const { map, labels } = this;
     const source = map.getSource(this.id) as GeoJSONSource | undefined;
     if (!labels.features.length && !source) return;
+    // While the map loads this comes again and again: what is on its way is shown first, or nothing would be until the last one.
+    if (source && this.waiting) {
+      this.late = true;
+      return;
+    }
+    // The text changes its height together with the shields, which have theirs in the tiles.
+    const heights = new LineHeights(labels);
+    if (!source || !this.hasHeights) this.heights = heights;
+    this.hasHeights = labels.features.length > 0;
+    this.waiting = onceLoaded(map, this.id, () => {
+      this.waiting = undefined;
+      this.heights = heights;
+      if (!this.late) return;
+      this.late = false;
+      this.apply();
+    });
     if (source) source.setData(labels as never);
     // Whole lines in every tile: MapLibre puts a symbol into the middle of what the tile has of a line.
     else map.addSource(this.id, { type: "geojson", data: labels as never, maxzoom: 14, buffer: 512, tolerance: 0 });
@@ -387,12 +412,20 @@ export class LineLabels {
 
   /** The style is gone, and with it all that was added. */
   stop() {
+    this.forget();
     this.undo();
+  }
+
+  private forget() {
+    this.waiting?.();
+    this.waiting = undefined;
+    this.late = false;
   }
 
   /** Take everything back; the next `apply` starts anew. */
   remove() {
     const { map } = this;
+    this.forget();
     for (const id of this.copies.keys()) if (map.getLayer(id)) map.removeLayer(id);
     this.copies.clear();
     if (map.getSource(this.id)) map.removeSource(this.id);

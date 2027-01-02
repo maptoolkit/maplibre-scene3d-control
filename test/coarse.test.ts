@@ -41,6 +41,15 @@ describe("tunnels of coarse tiles", () => {
     expect(tunnels[0].portals).toEqual([]);
   });
 
+  it("are one also where they run nearly along that edge, each with its own tube", () => {
+    // 60 m apart are 6 units: along the edge, not across it.
+    const tunnels = build(
+      [0, 200].flatMap((y) => [piece(line(0, 4000, y), { cut: [false, true] }), piece([[4060, y + 4], [10_000, y + 20]], { cut: [true, false] })]), // prettier-ignore
+    );
+    expect(tunnels.map((t) => Math.round(lengthOf(t) / 100))).toEqual([100, 100]);
+    for (const { stations } of tunnels) for (const { base } of stations) expect(base).toBeCloseTo(500, 0);
+  });
+
   it("keep the two tubes of a motorway apart, a few units beside each other", () => {
     const tunnels = build([piece(line(0, 10_000)), piece(line(10_000, 0, 20))]);
     expect(tunnels.map(lengthOf)).toEqual([10_000, 10_000]);

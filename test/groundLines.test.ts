@@ -156,7 +156,7 @@ describe("GroundLines", () => {
       isSourceLoaded: () => true,
       setFeatureState: ({ source, id }: { source: string; id: unknown }) => (source === "mtk" ? void hidden.add(id) : void redrawn++),
       removeFeatureState: ({ id }: { id: unknown }) => void hidden.delete(id),
-      on: (_: string, f: (e: unknown) => void) => void listeners.add(f),
+      on: (type: string, f: (e: unknown) => void) => void (type === "sourcedata" && listeners.add(f)),
       off: (_: string, f: (e: unknown) => void) => void listeners.delete(f),
     };
     const lines = new StyleLines(style());
@@ -184,6 +184,20 @@ describe("GroundLines", () => {
     expect(ground.isWaiting("scene3d-ground_lines")).toBe(false);
     loaded();
     expect(redrawn()).toBe(1);
+  });
+
+  it("shows what is on its way before it takes what has come since", () => {
+    const { ground, hidden, loaded } = setup();
+    ground.set(cut(7));
+    ground.set(cut(8));
+    ground.set(cut(9));
+    expect(ground.isIdle).toBe(false);
+    loaded();
+    expect([...hidden]).toEqual([7]);
+    expect(ground.isIdle).toBe(false);
+    loaded();
+    expect([...hidden]).toEqual([9]);
+    expect(ground.isIdle).toBe(true);
   });
 
   it("hides the features only once what is left of them is there", () => {

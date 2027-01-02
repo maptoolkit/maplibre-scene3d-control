@@ -179,6 +179,26 @@ export function unlessCut(opacity: unknown): unknown {
   return ["case", ["boolean", ["feature-state", STATE], false], 0, opacity ?? 1];
 }
 
+/** Calls `done` once the tiles in view show the new data of a GeoJSON source; to be called before that is set. */
+export function onceLoaded(map: MaplibreMap, source: string, done: () => void): () => void {
+  const stop = () => {
+    map.off("sourcedata", onData);
+    map.off("idle", look);
+  };
+  const look = () => {
+    if (!map.getSource(source) || !map.isSourceLoaded(source)) return;
+    stop();
+    done();
+  };
+  const onData = (e: MapSourceDataEvent) => {
+    // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
+    if (e.sourceId === source && e.sourceDataType !== "metadata") look();
+  };
+  map.on("sourcedata", onData);
+  map.on("idle", look);
+  return stop;
+}
+
 let drawn = 0;
 /**
  * Calls `done` once the tiles in view show the new data of a GeoJSON source; to be called before that is set. Gives a
@@ -189,17 +209,10 @@ let drawn = 0;
  * the source's maxzoom. A feature state, of a feature that does not exist, makes it draw them anew, once.
  */
 export function onceDrawn(map: MaplibreMap, source: string, done: () => void): () => void {
-  const stop = () => void map.off("sourcedata", onData);
-  const onData = (e: MapSourceDataEvent) => {
-    // "metadata" comes before the tiles are asked for the new lines: they still count as loaded, with the old ones.
-    if (e.sourceId !== source || e.sourceDataType === "metadata" || !map.getSource(source)) return;
-    if (!map.isSourceLoaded(source)) return;
-    stop();
+  return onceLoaded(map, source, () => {
     map.setFeatureState({ source, id: 0 }, { [DRAWN]: ++drawn });
     done();
-  };
-  map.on("sourcedata", onData);
-  return stop;
+  });
 }
 
 /** What a layer of the style draws along the lines of the roads. */
@@ -224,6 +237,8 @@ export class GroundLines {
   /** The opacities the style gives its layers, and ours. */
   private opacity = new Map<string, { id: string; property: string; own: unknown; ours: string }>();
   private waiting?: () => void;
+  /** Whether something else is wanted since the lines that are on their way. */
+  private late = false;
 
   constructor(
     private readonly map: MaplibreMap,
@@ -261,6 +276,11 @@ export class GroundLines {
     return !!this.waiting && source === this.id;
   }
 
+  /** Whether what is wanted is on the map. */
+  get isIdle(): boolean {
+    return !this.waiting;
+  }
+
   /** Whether all that was added is still there: a new style takes it away. */
   get intact(): boolean {
     return [...this.opacity.values()].every(
@@ -282,13 +302,20 @@ export class GroundLines {
     }
     this.copyLayers();
     keepForLabels(map, this.source, this.sourceLayer);
+    // While the map loads this comes again and again: what is on its way is shown first, or nothing would be until the last one.
+    if (this.waiting) {
+      this.late = true;
+      return;
+    }
     const ids = new Set(wanted.ids);
-    this.waiting?.();
     // All at once: with every change of a state MapLibre draws the whole ground anew.
     this.waiting = onceDrawn(map, this.id, () => {
       this.waiting = undefined;
       for (const id of [...this.hidden]) if (!ids.has(id)) this.hide(id, false);
       for (const id of ids) if (!this.hidden.has(id)) this.hide(id, true);
+      if (!this.late) return;
+      this.late = false;
+      this.apply();
     });
     (map.getSource(this.id) as GeoJSONSource).setData({ type: "FeatureCollection", features: wanted.features } as never);
   }
@@ -338,6 +365,7 @@ export class GroundLines {
   stop() {
     this.waiting?.();
     this.waiting = undefined;
+    this.late = false;
   }
 
   /** Take everything back; the next `apply` starts anew. */
